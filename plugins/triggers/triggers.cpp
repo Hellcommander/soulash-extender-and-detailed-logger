@@ -208,13 +208,8 @@ namespace
     unsigned int g_throwRuleCount = 0;
 
     // A cast waiting for turn ticks of its holder (effects.json `delay`).
-    struct PendingCast
-    {
-        std::uint32_t holder = 0;
-        std::string abilityId;
-        std::string rule;
-        unsigned int turnsLeft = 0;
-    };
+    using PendingCast = soulash_plugins::trigger_rules::PendingCast;
+    double g_lastExpiryCheck = -1.0;   // game-clock time of the last ExpirePending pass
     std::vector<PendingCast>* g_pending = nullptr;
 
     // ---- runtime --------------------------------------------------------------
@@ -600,9 +595,30 @@ namespace
         }
     }
 
+    // Delayed casts whose holder stopped taking turns (died, despawned: the
+    // temporary entities of a mod do that all the time) are dropped once the
+    // game clock passes their expiry; checked at most once per game turn.
+    void ExpirePendingCasts()
+    {
+        const gs::GameClock clock = ReadGameClock();
+        if (!clock.has || clock.time < g_lastExpiryCheck + 1.0) return;
+        g_lastExpiryCheck = clock.time;
+        for (const PendingCast& gone : rules::ExpirePending(*g_pending, clock.time))
+        {
+            if (EventLogBudget())
+            {
+                Log("rule %s: delayed cast of '%s' for entity %u dropped (its holder took no turns for %.0f turns: dead or gone)",
+                    gone.rule.c_str(), gone.abilityId.c_str(), gone.holder, rules::PendingSlackTurns);
+            }
+        }
+    }
+
     // Delayed casts of this holder: one turn closer; fire the due ones.
     void TickPending(const void* context, std::uint32_t holder, std::uint32_t target)
     {
+        ExpirePendingCasts();
+        std::string currentDataId;
+        const bool hasCurrent = gs::ReadDataId(g_access.name, static_cast<std::int32_t>(holder), currentDataId);
         for (std::size_t i = 0; i < g_pending->size();)
         {
             PendingCast& pending = (*g_pending)[i];
@@ -618,6 +634,15 @@ namespace
             }
             const PendingCast due = pending;
             g_pending->erase(g_pending->begin() + static_cast<std::ptrdiff_t>(i));
+            if (!rules::SameHolder(due, hasCurrent, currentDataId))
+            {
+                if (EventLogBudget())
+                {
+                    Log("rule %s: delayed cast of '%s' dropped: entity %u is now '%s', not the '%s' it was scheduled for",
+                        due.rule.c_str(), due.abilityId.c_str(), holder, currentDataId.c_str(), due.holderDataId.c_str());
+                }
+                continue;
+            }
             FireCast(context, holder, target, due.abilityId, due.rule, " (delayed cast due)");
         }
     }
@@ -747,7 +772,14 @@ namespace
                     cast.abilityId.c_str(), g_pending->size());
                 continue;
             }
-            g_pending->push_back({holder, cast.abilityId, rule, cast.delayTurns});
+            PendingCast pending;
+            pending.holder = holder;
+            pending.abilityId = cast.abilityId;
+            pending.rule = rule;
+            pending.turnsLeft = cast.delayTurns;
+            pending.expiresAt = rules::PendingExpiry(clock.has, clock.time, cast.delayTurns);
+            gs::ReadDataId(g_access.name, static_cast<std::int32_t>(holder), pending.holderDataId);
+            g_pending->push_back(std::move(pending));
             if (EventLogBudget())
             {
                 Log("rule %s: '%s' scheduled for entity %u in %u turn(s)", rule.c_str(), cast.abilityId.c_str(), holder,

@@ -1818,6 +1818,7 @@ int wmain(int argc, wchar_t* argv[])
         TestAbilityQueue();
         TestGameState();
         TestTriggerRules();
+        TestPendingCasts();
         TestVariantPaths();
         TestVariantIndex();
         TestThrowLayout();

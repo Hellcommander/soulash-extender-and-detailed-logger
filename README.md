@@ -267,7 +267,9 @@ as described below (the build prints each SHA-256).
   `extender\throws.json`, reacts to the player's **real item throw**: the
   item's abilities are cast at the tile where it landed and the item is used up
   (Arendeth's Runic Magic uses it for its throwing runes; not run in the game
-  yet). See [docs/triggers.md](docs/triggers.md).
+  yet). Arendeth's Chaos Weaving runs its spell programs (loops, weighted
+  tables, stack-gated branches, node entities with their own programs) as
+  `effects.json` rules. See [docs/triggers.md](docs/triggers.md).
 - `Variants.dll` (`plugins/variants`): **one version of a skill for the plain
   game, a deeper one with the extender**. A mod keeps its plain-game files where
   they are and puts the extender version of any file at the same relative path

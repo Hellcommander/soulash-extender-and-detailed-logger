@@ -223,7 +223,7 @@ Combinators:
 | `{"chance": p, "do": E}` | E with probability p | native (`third_value`) |
 | `{"repeat": n, "do": E}` (+ `"every": turns`) | E n times (optionally one per `every` turns) | native when `every` is absent (n trigger rows, unverified that identical rows all fire); evaluator with `every` |
 | `{"choose": [{"weight": w, "do": E}...]}` | exactly one child, weighted | **evaluator**; `"approximate": true` compiles to independent chances w/Σw (0..N fire, expected 1) |
-| `{"delay": turns, "do": E}` | E after `turns` turns | **evaluator** |
+| `{"delay": turns, "do": E}` | E after `turns` turns (0..1000). `0` = at once, but cast by the extender: use it to keep a cast in the extender's hands next to native parts (a plain `cast` there is left to the compiled passive, which a mod that relies on the `Triggers` plugin does not ship) | **evaluator** |
 | `{"when": Expr, "do": E, "on_unavailable"?}` | E only while the condition holds | native when Expr is fully hoistable (`weapon_class` with one name, `holder_tag`, `party`; see skill-conditions.md) and E is native; otherwise evaluator |
 
 Node ownership is the rule that makes the two backends composable without

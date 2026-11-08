@@ -765,6 +765,29 @@ void TestTriggerRules()
     Check(out.matched == 1 && out.allowed == 1 && out.blockedByChance == 0 && out.casts.size() == 1,
         "rules: a passed effects chance roll casts");
 
+    // Effects triggers: a false `when` is blocked by condition, not allowed
+    // (LogTurnEvents=1 logs only allowed creatures).
+    rules::ModRules gated;
+    gated.mod = "g";
+    Check(gated.effects.Load("{\"spec\":1,\"mod\":\"g\",\"requires\":[\"on_kill\",\"holder_tag\"],\"triggers\":["
+                             "{\"id\":\"tagged\",\"on\":{\"kill\":true},\"when\":{\"holder_tag\":\"g_node\"},"
+                             "\"do\":{\"delay\":0,\"do\":{\"cast\":{\"spell\":\"N\"}}}}]}", error),
+        "rules: gated effects document loads");
+    gated.hasEffects = true;
+    std::vector<rules::ModRules> gatedMods;
+    gatedMods.push_back(std::move(gated));
+    soulash::conditions::Snapshot untagged;
+    untagged.holderTags = std::set<std::string>{"Player"};
+    out = rules::Evaluate(gatedMods, kill, untagged, low, 8);
+    Check(out.matched == 1 && out.allowed == 0 && out.blockedByCondition == 1 && out.casts.empty() && out.notes.empty(),
+        "rules: a false effects condition is counted as blocked by condition");
+    soulash::conditions::Snapshot tagged;
+    tagged.holderTags = std::set<std::string>{"Magic", "g_node"};
+    out = rules::Evaluate(gatedMods, kill, tagged, low, 8);
+    Check(out.matched == 1 && out.allowed == 1 && out.casts.size() == 1 && out.casts[0].abilityId == "N"
+            && out.casts[0].delayTurns == 0,
+        "rules: a mod-defined tag matches as stored, and delay 0 casts at once");
+
     // A file requiring an unbacked predicate is unavailable as a whole.
     rules::ModRules strict;
     strict.mod = "s";
@@ -776,4 +799,33 @@ void TestTriggerRules()
     out = rules::Evaluate(std::vector<rules::ModRules>{std::move(strict)}, cast, state, low, 8);
     Check(out.matched == 1 && out.blockedByCondition == 1 && out.casts.empty(),
         "rules: requires on an unbacked predicate fails closed");
+}
+
+void TestPendingCasts()
+{
+    namespace rules = soulash_plugins::trigger_rules;
+    Check(rules::PendingExpiry(false, 100.0, 3) < 0.0, "pending: no clock, no expiry");
+    Check(rules::PendingExpiry(true, 100.0, 3) == 100.0 + 3.0 + rules::PendingSlackTurns, "pending: expiry = now + delay + slack");
+
+    std::vector<rules::PendingCast> pending(3);
+    pending[0].holder = 1;
+    pending[0].expiresAt = 110.0;
+    pending[1].holder = 2;
+    pending[1].expiresAt = -1.0;   // scheduled without a clock: never expires
+    pending[2].holder = 3;
+    pending[2].expiresAt = 130.0;
+    Check(rules::ExpirePending(pending, 110.0).empty() && pending.size() == 3, "pending: nothing expires at its expiry time");
+    const std::vector<rules::PendingCast> gone = rules::ExpirePending(pending, 120.0);
+    Check(gone.size() == 1 && gone[0].holder == 1, "pending: the overdue entry is returned");
+    Check(pending.size() == 2 && pending[0].holder == 2 && pending[1].holder == 3, "pending: the others stay in order");
+    Check(rules::ExpirePending(pending, 1.0e9).size() == 1 && pending.size() == 1 && pending[0].holder == 2,
+        "pending: an entry without expiry is kept");
+
+    rules::PendingCast cast;
+    cast.holderDataId = "arendeth_chaos_weaving_surge_capacitor";
+    Check(rules::SameHolder(cast, true, "arendeth_chaos_weaving_surge_capacitor"), "pending: same data id fires");
+    Check(!rules::SameHolder(cast, true, "core_2_goblin"), "pending: a reused entity id does not fire");
+    Check(rules::SameHolder(cast, false, ""), "pending: unknown current data id falls back to the expiry guard");
+    cast.holderDataId.clear();
+    Check(rules::SameHolder(cast, true, "anything"), "pending: unknown scheduled data id fires");
 }

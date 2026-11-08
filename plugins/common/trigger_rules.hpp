@@ -19,6 +19,8 @@
 #include "conditions.hpp"
 #include "effects.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <set>
 #include <string>
@@ -181,7 +183,7 @@ namespace soulash_plugins::trigger_rules
                         ++out.blockedByChance;
                         continue;
                     }
-                    bool conditionBlocked = false;
+                    bool conditionBlocked = resolution.conditionFailed;
                     for (const auto& unresolved : resolution.unresolved)
                     {
                         if (unresolved.path == "when") conditionBlocked = true;
@@ -222,5 +224,56 @@ namespace soulash_plugins::trigger_rules
             }
         }
         return out;
+    }
+
+    // A delayed cast waiting for its holder's turns (the plugin owns the list).
+    // holderDataId: the holder's data id when it was scheduled ("" = unknown),
+    // so a cast is never fired by a different entity that reuses the id.
+    // expiresAt: game-clock time after which the holder can no longer be
+    // expected to take its turns (dead, despawned, left the map); < 0 = never.
+    struct PendingCast
+    {
+        std::uint32_t holder = 0;
+        std::string abilityId;
+        std::string rule;
+        std::string holderDataId;
+        unsigned int turnsLeft = 0;
+        double expiresAt = -1.0;
+    };
+
+    // Turns a delayed cast may run late before it is dropped. A holder ticks
+    // once per game turn, so a live holder is never more than a turn behind;
+    // the slack covers clock jumps (resting, waiting) without keeping casts of
+    // dead temporary entities (Capacitors, Prisms) around for the session.
+    constexpr double PendingSlackTurns = 10.0;
+
+    inline double PendingExpiry(bool hasClock, double now, unsigned int delayTurns)
+    {
+        return hasClock ? now + static_cast<double>(delayTurns) + PendingSlackTurns : -1.0;
+    }
+
+    // Removes the entries whose expiry lies before `now` and returns them.
+    inline std::vector<PendingCast> ExpirePending(std::vector<PendingCast>& pending, double now)
+    {
+        std::vector<PendingCast> expired;
+        for (std::size_t i = 0; i < pending.size();)
+        {
+            if (pending[i].expiresAt >= 0.0 && pending[i].expiresAt < now)
+            {
+                expired.push_back(pending[i]);
+                pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(i));
+                continue;
+            }
+            ++i;
+        }
+        return expired;
+    }
+
+    // The holder still is the entity the cast was scheduled for: same data id,
+    // or the id was not known at either end (then the expiry is the guard).
+    inline bool SameHolder(const PendingCast& pending, bool hasCurrent, const std::string& currentDataId)
+    {
+        if (pending.holderDataId.empty() || !hasCurrent) return true;
+        return pending.holderDataId == currentDataId;
     }
 }

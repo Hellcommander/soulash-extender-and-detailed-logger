@@ -333,8 +333,10 @@ def build_node(expr, path, where, depth, state, report):
                     return None
                 node.every = every
         elif head == "delay":
-            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 1000:
-                report.error(where, "delay must be an integer 1..1000 (turns)")
+            # 0 = at once, but cast by the extender (the subtree stays
+            # evaluator-owned, so no compiled passive fires it as well).
+            if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 1000:
+                report.error(where, "delay must be an integer 0..1000 (turns)")
                 return None
             node.delay = value
         else:
@@ -1047,6 +1049,8 @@ def validate(document, report, mod_folder=None):
     if not isinstance(triggers, list) or len(triggers) > MAX_SPELLS:
         report.error("file", "triggers must be a list of at most %d" % MAX_SPELLS)
         return [], []
+    if mod_folder:
+        cond.load_mod_tags(mod_folder)
     known_targets = cond.mod_target_ids(mod_folder) if mod_folder else None
     local_spells = {s["id"] for s in spells if isinstance(s, dict) and isinstance(s.get("id"), str)}
 
@@ -1225,7 +1229,8 @@ def self_test():
     check("chance needs do", doc([{"chance": 0.5}]), True, "needs 'do'")
     check("choose weights", doc([{"choose": [{"weight": 0, "do": dmg}]}]), True, "weight must be")
     check("choose bad option key", doc([{"choose": [{"do": dmg, "percent": 5}]}]), True, "unknown keys")
-    check("delay range", doc([{"delay": 0, "do": dmg}]), True, "delay must be")
+    check("delay range", doc([{"delay": -1, "do": dmg}]), True, "delay must be")
+    check("delay 0 is allowed (at once, cast by the extender)", doc([{"delay": 0, "do": dmg}]), False)
     check("repeat range", doc([{"repeat": 99, "do": dmg}]), True, "repeat must be")
     check("when bad predicate", doc([{"when": {"moon": 1}, "do": dmg}]), True, "unknown predicate")
     check("cast ok", doc([{"cast": {"spell": "X", "chance": 0.5, "delay": 2}}]), False)

@@ -50,7 +50,7 @@ Per mod, the plugin loads at start-up:
 | File | What is used | Semantics |
 | --- | --- | --- |
 | `<mod>\extender\conditions.json` | `triggers[]`: `{id, on: {cast: A} \| {<event>: true}, cast: B, chance, when, on_unavailable}` | On the event, if `when` holds (three-valued; unknown fails closed unless `on_unavailable: active`) and the chance rolls, queue `B` on the holder. |
-| `<mod>\extender\effects.json` | `triggers[]` with any `on` event | `effects::ResolveEvent`: the evaluator-owned parts (choose / delay / repeat-every / non-native `when`) resolve to generated group abilities, which are queued. A cast with a `delay` waits for that many **turn ticks of the holder** (section 3.1), then is queued. |
+| `<mod>\extender\effects.json` | `triggers[]` with any `on` event | `effects::ResolveEvent`: the evaluator-owned parts (choose / delay / repeat-every / non-native `when`) resolve to generated group abilities, which are queued. A cast with a `delay` waits for that many **turn ticks of the holder** (section 3.1), then is queued. Native parts of a `cast` / `attack` trigger (a plain `cast` next to them) are left to the compiled passive and are **not** cast by the plugin: wrap an action in `{"delay": 0, "do": ...}` to have the extender cast it at once (docs/effects.md). |
 
 Events, with the holder (whose state `when` sees and who casts `B`) and the
 target (`target_*` predicates; also the entity the queued ability is aimed at
@@ -82,7 +82,7 @@ file that `requires` an unbacked predicate is unavailable as a whole):
 | --- | --- |
 | `health_percent`, `target_health_percent` | Health component: `+0x08` current / `+0x0C` maximum |
 | `stamina_percent` | Stamina component: `(maximum − used) / maximum` with used `+0x08`, maximum `+0x0C` (the attack code refuses when `cost + used >= maximum`) |
-| `holder_tag`, `target_tag` | Tags component: `vector<string>` of tag indices into core_2 `tag` ("5" = Player), mapped back to names; unknown indices match by their digits |
+| `holder_tag`, `target_tag` | Tags component: `vector<string>` of the tags as the entity's data lists them: core_2 `tag` indices ("5" = Player) are mapped back to names; anything else is matched as stored, so a mod-defined tag (`character.json` `tags[].id`, e.g. `arendeth_chaos_weaving_wild_rift`) is written by its id (`tools/validate_conditions.py` accepts it, and checks it against the mod with `--mod`) |
 | `weapon_class` | Equipment slot 9 (right hand), else 8 (left hand): the item's Weapon component `+0x08` = `weapon_type` index; no weapon = `Unarmed` |
 | `shield` | an item in slots 8, 9, 17, 18 whose Item component `+0x08` = 14 (`Shield`) |
 | `equipped` | slot filled / `item_type` by name; `item` = the item entity's data id from its Name component (`+0x08`, e.g. `803` for core_2 Wheat Bread, `core_2_Ice_Rod`); `item_tag` = the item entity's Tags component |
@@ -307,7 +307,13 @@ loaded), `fault 0x… while handling a cast event; plugin disabled` (send the lo
   triggers for queued casts through `AbilityUser+0x258`; the plugin inherits
   that (it only runs where the engine would run its own on-cast triggers).
 - Delayed casts are pending-list entries in the plugin (up to 256), not saved:
-  they are lost when the game is closed.
+  they are lost when the game is closed. An entry whose holder takes no turns
+  for 10 turns past its due time (a dead or despawned temporary entity) is
+  dropped by the game clock (`delayed cast ... dropped (its holder took no
+  turns ...)`), and a due cast is dropped when the entity id now belongs to a
+  different data id (`... is now 'x', not the 'y' it was scheduled for`), so a
+  reused id never fires someone else's spell. Without the game clock entries
+  never expire (the limit of 256 still holds).
 - Throws (section 8) are static analysis only, not run yet: whether
   `Throw::update` runs every frame (the deferred use-up of thrown items runs
   at its top), whether the queued spell honours its own `range` from the

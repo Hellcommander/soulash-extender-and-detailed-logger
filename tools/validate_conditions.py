@@ -133,8 +133,44 @@ def p_bool(args, where, report):
     return True
 
 
+# Tags a mod defines in its character.json (`tags[].id`), filled by
+# load_mod_tags when a mod folder is given. The game keeps an entity's tags as
+# the strings its data lists ("5", "38", "<mod>_wild_rift"); the Triggers
+# plugin maps core_2 indices to names and matches every other string as is.
+MOD_TAGS = set()
+MOD_TAG_SHAPE = re.compile(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+")
+
+
+def load_mod_tags(mod_folder):
+    MOD_TAGS.clear()
+    try:
+        document = json.load(open(os.path.join(mod_folder, "character.json"), encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return
+    for tag in document.get("tags", []) if isinstance(document, dict) else []:
+        if isinstance(tag, dict) and isinstance(tag.get("id"), str):
+            MOD_TAGS.add(tag["id"].lower())
+
+
 def p_tag(args, where, report):
-    return name_list(args, TAGS, where, report, "tag") is not None
+    items = args if isinstance(args, list) else [args]
+    if not items or len(items) > MAX_LIST:
+        report.error(where, "tag needs 1..%d names" % MAX_LIST)
+        return False
+    core = {t.lower() for t in TAGS}
+    for item in items:
+        if not isinstance(item, str) or len(item) > MAX_STRING:
+            report.error(where, "tag entries must be strings of at most %d characters" % MAX_STRING)
+            return False
+        name = item.lower()
+        if name in core or name in MOD_TAGS:
+            continue
+        if MOD_TAG_SHAPE.fullmatch(item) and not MOD_TAGS:
+            report.warn(where, "tag %r is not a core_2 tag; assumed to be mod-defined (pass --mod to check it)" % item)
+            continue
+        report.error(where, "unknown tag %r" % item)
+        return False
+    return True
 
 
 def p_party(args, where, report):
@@ -308,7 +344,8 @@ def native_keys_for_passive(expr):
             keys["restrict_weapon_type"] = (args if isinstance(args, str) else args[0]).lower()
         elif leaf_name == "holder_tag" and "restrict_tags" not in keys:
             names = args if isinstance(args, list) else [args]
-            ids = [str([t.lower() for t in TAGS].index(n.lower())) for n in names]
+            core = [t.lower() for t in TAGS]
+            ids = [str(core.index(n.lower())) if n.lower() in core else n for n in names]
             keys["restrict_tags"] = ids[0] if len(ids) == 1 else ids
         elif leaf_name == "party" and "apply_mode" not in keys:
             keys["apply_mode"] = "solo_only" if args == "alone" else "party_only"
@@ -428,6 +465,8 @@ def mod_target_ids(mod_folder):
 
 def validate(document, report, mod_folder=None):
     summary = []
+    if mod_folder:
+        load_mod_tags(mod_folder)
     if not isinstance(document, dict):
         report.error("file", "top level must be an object")
         return summary
@@ -629,6 +668,10 @@ def self_test():
               "on_unavailable"),
         check("holder_tag only for passives is accepted on passives",
               doc({"holder_tag": ["Undead", "Demon"]}), False),
+        check("a mod-defined tag id is accepted (warning only)",
+              doc({"holder_tag": "arendeth_chaos_weaving_wild_rift"}), False),
+        check("a tag that is neither core_2 nor mod-shaped is an error",
+              doc({"holder_tag": "Not A Tag"}), True, "unknown tag"),
     ]
 
     deep = {"in_combat": True}

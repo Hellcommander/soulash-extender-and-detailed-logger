@@ -261,9 +261,11 @@ namespace soulash::effects
                     }
                     else if (head == "delay")
                     {
-                        if (!IsInteger(value) || value.number < 1 || value.number > 1000)
+                        // 0 = at once, but still cast by the extender: the
+                        // subtree stays evaluator-owned (no compiled passive).
+                        if (!IsInteger(value) || value.number < 0 || value.number > 1000)
                         {
-                            return Fail(where, "delay must be an integer 1..1000");
+                            return Fail(where, "delay must be an integer 0..1000");
                         }
                         out.kind = Node::Kind::Delay;
                         out.delay = static_cast<int>(value.number);
@@ -986,7 +988,11 @@ namespace soulash::effects
         if (trigger.hasWhen)
         {
             const Tri result = conditions::Evaluate(trigger.when, state);
-            if (result == Tri::False) return out;
+            if (result == Tri::False)
+            {
+                out.conditionFailed = true;
+                return out;
+            }
             if (result == Tri::Unknown && !trigger.activeWhenUnavailable)
             {
                 out.unresolved.push_back({"when", "condition is unknown (fail closed)"});
