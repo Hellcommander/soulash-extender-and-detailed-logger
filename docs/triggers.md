@@ -75,6 +75,16 @@ the NPC, and a `turn` rule is evaluated for every creature every turn. Scope
 such rules with `holder_tag: Player`, a `stacker` or an `equipped` test; the
 evaluation itself is cheap (a few component reads per entity).
 
+Where an immediate cast goes: a queued ability is aimed at the holder's current
+ability target (`AbilityUser+0x1A0`). For `attack` / `damaged` / `dodge` /
+`block` / `crit` rules the event's other entity is often not that target (a
+plain weapon attack never sets it; a defender may be targeting someone else),
+so the plugin aims the cast at the **tile of the event's other entity** in
+that case (`AimEventCasts=1`, the default; `rules::AimAtEventTarget`). It uses
+the same consumer hook as item throws (section 8.2), installed whenever a mod
+has such a rule. Self-targeted abilities still land on the holder. Delayed
+casts, `cast` / `turn` rules and `kill` rules keep the current target.
+
 Predicates the live state source can answer today (anything else is unknown; a
 file that `requires` an unbacked predicate is unavailable as a whole):
 
@@ -224,6 +234,7 @@ Nothing is keyed by exe hash:
 | `MaxExceptionLines` | 40 | cap for those lines per session |
 | `MaxCastsPerEvent` | 8 | upper bound on queued abilities per event, all rules together |
 | `Throws` | 1 | 0 = do not hook the item throw (`throws.json` rules never fire). Nothing is hooked for throws while no mod has `throws.json` rules. |
+| `AimEventCasts` | 1 | aim immediate casts of `attack` / `damaged` / `dodge` / `block` / `crit` rules at the event's other entity when it is not the holder's current target (section 2); 0 = always the current target |
 | `ThrowConsumeDelayMs` | 2000 | how long after landing a thrown item is used up (its flight animation still shows the item; capped at 60000) |
 
 The build deploys `Triggers.dll` and the INI template (existing INI kept) and

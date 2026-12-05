@@ -36,6 +36,8 @@ if ($python) {
     foreach ($expected in 'abilities\arendeth_runic_magic_Entropy_Surge__1_1.json', 'generated_passives.json', 'generated_milestones.json', 'generated_conditions.json', 'effects_report.json') {
         if (-not (Test-Path -LiteralPath (Join-Path $effectsEmitDirectory $expected))) { throw "Effects compiler did not emit $expected." }
     }
+    & $python.Source -I (Join-Path $repoRoot 'tools\mod_lint.py') --self-test
+    if ($LASTEXITCODE -ne 0) { throw 'Mod lint self-test failed.' }
 }
 else {
     Write-Output 'SKIP: python not found; skill-conditions validator not run.'

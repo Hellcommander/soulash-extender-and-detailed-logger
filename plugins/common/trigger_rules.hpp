@@ -97,6 +97,20 @@ namespace soulash_plugins::trigger_rules
         return event.kind != EventKind::Cast || trigger.eventAbility == event.abilityId;
     }
 
+    // A queued cast goes to the holder's current ability target (AbilityUser
+    // +0x1A0). For attack / damaged / dodge / block / crit the event's other
+    // entity (defender or attacker) is often NOT that target: a plain weapon
+    // attack never sets it, and a defender may be targeting someone else. Then
+    // the cast is aimed at the other entity's tile instead. Cast and turn events
+    // already use the current target; kill's other entity is a corpse.
+    inline bool AimAtEventTarget(EventKind kind, std::uint32_t holder, std::uint32_t eventTarget,
+        std::int32_t holderCurrentTarget)
+    {
+        if (kind == EventKind::Cast || kind == EventKind::Turn || kind == EventKind::Kill) return false;
+        if (eventTarget == 0 || eventTarget == holder) return false;
+        return holderCurrentTarget != static_cast<std::int32_t>(eventTarget);
+    }
+
     // Cheap pre-check so events without rules cost no snapshot.
     inline bool AnyRuleFor(const std::vector<ModRules>& mods, const Event& event)
     {

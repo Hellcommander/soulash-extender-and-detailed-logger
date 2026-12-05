@@ -828,4 +828,15 @@ void TestPendingCasts()
     Check(rules::SameHolder(cast, false, ""), "pending: unknown current data id falls back to the expiry guard");
     cast.holderDataId.clear();
     Check(rules::SameHolder(cast, true, "anything"), "pending: unknown scheduled data id fires");
+
+    using K = rules::EventKind;
+    Check(rules::AimAtEventTarget(K::Dodge, 5, 9, 0), "aim: dodge with no current target aims at the attacker");
+    Check(rules::AimAtEventTarget(K::Damaged, 5, 9, 12), "aim: damaged while targeting someone else aims at the attacker");
+    Check(rules::AimAtEventTarget(K::Attack, 5, 9, -1), "aim: plain weapon attack aims at the defender");
+    Check(!rules::AimAtEventTarget(K::Attack, 5, 9, 9), "aim: already the current target, no aim needed");
+    Check(!rules::AimAtEventTarget(K::Cast, 5, 9, 0), "aim: cast events keep the current target");
+    Check(!rules::AimAtEventTarget(K::Turn, 5, 9, 0), "aim: turn events keep the current target");
+    Check(!rules::AimAtEventTarget(K::Kill, 5, 9, 0), "aim: kill events do not aim at the corpse");
+    Check(!rules::AimAtEventTarget(K::Block, 5, 0, 3), "aim: unknown other entity, no aim");
+    Check(!rules::AimAtEventTarget(K::Crit, 5, 5, 0), "aim: never at the holder itself");
 }

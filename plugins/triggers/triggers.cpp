@@ -129,6 +129,7 @@ namespace
     // item is used up this long after it landed (its flight animation still
     // shows the item until then).
     bool g_throwsEnabled = true;
+    bool g_aimEventCasts = true;   // Triggers.ini AimEventCasts
     unsigned int g_throwConsumeDelayMs = 2000;
     unsigned int g_exceptionLines = 0;
     void* g_exceptionHandler = nullptr;
@@ -274,6 +275,7 @@ namespace
         g_logExceptions = GetPrivateProfileIntW(L"Triggers", L"LogExceptions", 1, iniPath) != 0;
         g_maxExceptionLines = GetPrivateProfileIntW(L"Triggers", L"MaxExceptionLines", 40, iniPath);
         g_throwsEnabled = GetPrivateProfileIntW(L"Triggers", L"Throws", 1, iniPath) != 0;
+        g_aimEventCasts = GetPrivateProfileIntW(L"Triggers", L"AimEventCasts", 1, iniPath) != 0;
         g_throwConsumeDelayMs = GetPrivateProfileIntW(L"Triggers", L"ThrowConsumeDelayMs", 2000, iniPath);
         if (g_throwConsumeDelayMs > 60000) g_throwConsumeDelayMs = 60000;
         if (g_maxCastsPerEvent == 0) g_maxCastsPerEvent = 1;
@@ -681,6 +683,11 @@ namespace
         }
     }
 
+    bool EventTargetTile(rules::EventKind kind, std::uint32_t holder, std::uint32_t target,
+        soulash_plugins::TilePoint* at);
+    void FireCastAt(const void* context, std::uint32_t holder, const std::string& abilityId, const std::string& rule,
+        const soulash_plugins::TilePoint& at);
+
     void HandleEvent(const void* context, rules::EventKind kind, std::uint32_t holder, std::uint32_t target,
         std::uint32_t extra, const void* abilityIdString)
     {
@@ -759,9 +766,18 @@ namespace
         {
             if (EventLogBudget()) Log("note: %s", note.c_str());
         }
+        soulash_plugins::TilePoint eventTile{};
+        const bool aimAtTarget = !outcome.casts.empty() && EventTargetTile(kind, holder, target, &eventTile);
         for (const rules::Cast& cast : outcome.casts)
         {
-            FireCast(context, holder, target, cast.abilityId, cast.mod + "/" + cast.rule, "");
+            if (aimAtTarget)
+            {
+                FireCastAt(context, holder, cast.abilityId, cast.mod + "/" + cast.rule, eventTile);
+            }
+            else
+            {
+                FireCast(context, holder, target, cast.abilityId, cast.mod + "/" + cast.rule, "");
+            }
         }
         for (const rules::Cast& cast : outcome.delayed)
         {
@@ -1221,6 +1237,36 @@ namespace
         Log("rule %s: queued '%s' on entity %u%s", rule.c_str(), abilityId.c_str(), holder, where);
     }
 
+    bool GuardedEntityTile(std::uint32_t entity, soulash_plugins::TilePoint* at)
+    {
+        __try
+        {
+            if (g_positionRef.storage == nullptr) return false;
+            const unsigned char* position = gs::FindComponent(g_positionRef, entity);
+            if (position == nullptr) return false;
+            *at = soulash_plugins::ReadPosition(position);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    // Immediate casts of attack / damaged / dodge / block / crit rules go to the
+    // event's other entity (rules::AimAtEventTarget). Needs the queued-ability
+    // consumer hook; without it (or AimEventCasts=0) casts keep the old aim.
+    bool EventTargetTile(rules::EventKind kind, std::uint32_t holder, std::uint32_t target,
+        soulash_plugins::TilePoint* at)
+    {
+        if (!g_aimEventCasts || !g_aimHooked) return false;
+        std::int32_t current = 0;
+        const unsigned char* abilityUser = gs::FindComponent(g_access.abilityUser, holder);
+        if (abilityUser != nullptr) current = gs::Read<std::int32_t>(abilityUser, gs::AbilityUserTargetOffset);
+        if (!rules::AimAtEventTarget(kind, holder, target, current)) return false;
+        return GuardedEntityTile(target, at);
+    }
+
     void ScheduleConsume(std::uint32_t item, const char* itemId, const soulash_plugins::TilePoint& at,
         const std::string& rule)
     {
@@ -1623,6 +1669,34 @@ namespace
         return layout;
     }
 
+    // The queued-ability consumer: aims our queued casts at a tile (thrown items'
+    // landing tiles, and the other entity of attack / damaged / dodge / block /
+    // crit rules). Installed once, only when something needs it.
+    void InstallAim(const unsigned char* queuedAbility)
+    {
+        if (g_aimHooked || queuedAbility == nullptr || g_layout.abilityDestructor == nullptr) return;
+        void* trampoline = nullptr;
+        if (g_extender->installDetourAuto(g_extender->pluginHandle, const_cast<unsigned char*>(queuedAbility),
+                reinterpret_cast<void*>(&ConsumerDetour), &trampoline))
+        {
+            g_consumerOriginal = reinterpret_cast<ConsumerFn>(trampoline);
+            g_aimHooked = true;
+        }
+    }
+
+    bool AnyEventRuleToAim()
+    {
+        const rules::EventKind kinds[] = {rules::EventKind::Attack, rules::EventKind::Damaged, rules::EventKind::Dodge,
+            rules::EventKind::Block, rules::EventKind::Crit};
+        for (const rules::EventKind kind : kinds)
+        {
+            rules::Event event;
+            event.kind = kind;
+            if (rules::AnyRuleFor(*g_mods, event)) return true;
+        }
+        return false;
+    }
+
     // throws.json: Throw::update (the event) and the queued-ability consumer
     // (aiming the casts at the landing tile). Nothing is hooked without rules.
     void InstallThrows(const unsigned char* queuedAbility)
@@ -1656,15 +1730,8 @@ namespace
         g_worldMap = reinterpret_cast<WorldMapFn>(const_cast<unsigned char*>(g_throwLayout.worldMap));
         g_removeFromTile = reinterpret_cast<RemoveFromTileFn>(const_cast<unsigned char*>(g_throwLayout.removeFromTile));
         g_destroyEntity = reinterpret_cast<DestroyEntityFn>(const_cast<unsigned char*>(g_throwLayout.destroyEntity));
+        InstallAim(queuedAbility);
         void* trampoline = nullptr;
-        if (queuedAbility != nullptr && g_layout.abilityDestructor != nullptr
-            && g_extender->installDetourAuto(g_extender->pluginHandle, const_cast<unsigned char*>(queuedAbility),
-                reinterpret_cast<void*>(&ConsumerDetour), &trampoline))
-        {
-            g_consumerOriginal = reinterpret_cast<ConsumerFn>(trampoline);
-            g_aimHooked = true;
-        }
-        trampoline = nullptr;
         if (!g_extender->installDetourAuto(g_extender->pluginHandle, const_cast<unsigned char*>(g_throwLayout.throwUpdate),
                 reinterpret_cast<void*>(&ThrowDetour), &trampoline))
         {
@@ -1767,6 +1834,17 @@ namespace
         InstallOptional(rules::EventKind::Block, g_layout.onDeflect, reinterpret_cast<void*>(&OnDeflectDetour),
             g_onDeflectOriginal, "deflection");
         InstallThrows(anchors.queuedAbility);
+        if (!g_aimEventCasts)
+        {
+            Log("event casts: AimEventCasts=0; attack / damaged / dodge / block / crit casts go to the holder's current target");
+        }
+        else if (AnyEventRuleToAim())
+        {
+            InstallAim(anchors.queuedAbility);
+            Log("event casts: %s", g_aimHooked
+                ? "attack / damaged / dodge / block / crit casts are aimed at the event's other entity when it is not the holder's current target"
+                : "queued-ability consumer NOT hooked; event casts go to the holder's current target");
+        }
         char hooks[400];
         HookSummary(hooks, sizeof(hooks));
         Log("active: game build %.8s, mode=%s, %u rule(s) from %u mod(s); %s; delayed casts %s; %s",

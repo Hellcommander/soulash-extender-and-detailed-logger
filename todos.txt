@@ -340,6 +340,33 @@ SESSION 2026-12-05: GAME UPDATE 0.10.7 (exe 48b8f5cf), owner: "update the extend
 - To check in game: compat-report.txt says 8 active / 0 need attention; ExtraEffects chance effects and AbilityPassives
   grants still behave; the new passive on/off toggle vs AbilityPassives grants.
 
+SESSION 2026-12-05: DEAD MOD DATA + EVENT-TARGET AIM (owner: "improve on my soulash 2 mods adding new improvements to
+soulash 2 extender where needed")
+- tools/mod_lint.py (new, self-test in test.ps1): every mod vs core_2's vocabulary + the exe. DEAD = effect key / passive
+  effect name the game ignores, EXTENDER = only a plugin reads it, BADTYPE = damage type vanilla never uses, BADREF =
+  id that does not exist (case hints). `python -I tools/mod_lint.py "<game>\data\mods" arendeth_...`. Run it after
+  every game update and every mod edit. NOTE: pe_xrefs `has` with $(cat file) on Windows gets CRLF-tainted args.
+- Fixed in the game folder (mod JSON; acid/arcane/astral/baromancy/cosmic/hydromancy are git repos, uncommitted;
+  chaos_weaving is not a repo): apply_chance passives -> vanilla on_attack_cast (Catalytic Burst, Static Discharge,
+  Overwatch Relay; Corrosive Primer via new helper acid_magic_corrosive_primer_effect), Chemical Recycling stacker id
+  case, Aerodynamic Flow on_attack_stack, Gravitational Mastery move_speed, cosmic `electric` -> electricity, Astral
+  Sidestep move_to_side, Brine Skin thorns, Fog Bank -> Dense Fog (hydromancy_Fog_clone) with on_enter
+  arendeth_hydromancy_fog_bank_soak (Wet), Reality Fracture `nature` -> poison. CHANGELOGs updated. NOT RUN IN GAME.
+- Baromancy extender\effects.json (4 rules, Player + skill_level gates) + 3 helper abilities in extender\variants\abilities\Extender_*.json
+  replace the dead slow_on_hit / on_hit_knockback / on_dodge_apply_stack /
+  on_hit_apply_stack rows. Needs Triggers AND Variants Mode=active.
+- Triggers.dll: AimEventCasts=1 (default): immediate casts of attack/damaged/dodge/block/crit rules are aimed at the
+  event's other entity's tile when it is not the holder's AbilityUser+0x1A0 target (rules::AimAtEventTarget, unit
+  tested). The queued-ability consumer hook (InstallAim) is now installed for such rules too, not only for throws.
+  Built, deployed, pinned; layout oracle OK on 0.10.7. NOT RUN IN GAME. First check (Mode=log): "event casts: ...
+  aimed at the event's other entity" at start-up, then "would queue ... at tile x,y,z" on a dodge/attack.
+- Still DEAD, owner decisions: armor_percent (5 passives + Starfire Lance; no armor-percent effect exists), Fuming
+  Aura armor_break, Catalytic Wake (casts acid_magic_catalysis, which does not exist), Chemical Recycling
+  reduce_next_ritual_cost_percent, Gale Instinct cast_time_percent, Astral Perception Sense, Plasma Wake
+  burn_on_damage_type, Hydraulic Pressure damage_type_bonus 'water' (no water damage type), Planet Cracker
+  summon_target, Void death_cap_stacks cast_ability, Sanguimancy damage_negation 'bleed' (sanguimancy has 31
+  uncommitted owner edits: untouched).
+
 OPEN WORK, PRIORITISED
 
 1. MULTI-SET ABILITY BARS (current user request; static analysis DONE, probe plugin WRITTEN, nothing run in-game)
