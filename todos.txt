@@ -230,6 +230,38 @@ have deeper complex magic that chaos weaving was intended to have"; "also use al
   entities (empty behaviors) cast their own abilities at all (the node programs hang off their casts); do
   temporary entities get turn ticks (Fate Thread rule); the stored form of mod tags (assumed: the id string).
 
+SESSION 2026-11-10: MAGICSCALING + ABILITYPASSIVES (owner: "magic scaling versions of knockback and bleed";
+"another dll plugin that lets abilities support the effect keys that only augments and passives currently support")
+- MagicScaling.dll (docs/magic-scaling.md): bleed_magic / knockback_magic, variant copies in baromancy, hydromancy,
+  sanguimancy. bleed_per_damage needs no key (int(damage * rate) + bleed bonus, no Strength; 0x33C140).
+- Finding: amplifier bonuses use the SAME effect parser as abilities (0x169F30), so they add no keys. The
+  "amplifier-only" keys in cosmic_magic (repeat_chance, slow x3, apply_chance, target_resistance) and sanguimancy
+  (critical_hit) are unknown to that parser: those 8 amplifier bonuses do nothing. Not fixed yet (owner's call).
+- AbilityPassives.dll (docs/ability-passives.md): <mod>\extender\ability_passives.json grants passives while an
+  ability is an active effect / has min_stacks live stacks. Detours the passive collector 0x2A6400 and appends via
+  the game's check 0x2A7CB0 / copy 0x2AB860 / append 0x2AA940. Locator verified on the real exe; unit tests pass;
+  built, deployed, pinned. NOT RUN IN THE GAME; no mod uses it yet. Active effect id at +0 confirmed (0x74280 =
+  HasActiveEffect(effects, id): walks +0x08/+0x10 by 0x1A0, compares the string at +0). Open: callers tolerating an
+  appended passive the entity never learned (in game).
+- EffectValues.dll (docs/effect-values.md, owner: "just the ones that would be useful in abilities and likely to be
+  added officially later like second_value and third_value"): <mod>\extender\ability_values.json gives abilities
+  secondary_value / third_value (amplifier bonus shape). Detours getters 0x412A20 / 0x412B10 (they read only socketed
+  amplifiers' maps +0x98 / +0xA8); amplifier value wins. Locator verified on the real exe; tests pass; deployed,
+  pinned. NOT RUN IN THE GAME; no mod uses it yet. Open: which of the parsed effects are really read via the
+  getters (traced: 0x57, 0x40, 0x41, 0x42, 0x66, 0x3F, 0x64; five register-id call sites incl. the tooltip).
+- ExtraEffects.dll (docs/extra-effects.md, owner approved the plan 2026-11-12): makes the 5 unknown keys in the
+  cosmic_magic / sanguimancy amplifiers work. Aliases via parser detours (0x425FC0 / 0x428740): critical_hit ->
+  critical_hit_chance, slow -> movement_speed (positive = slower), target_resistance (value type, secondary amount) ->
+  resistance_percent. repeat_chance / apply_chance "cast_ability_on_hit:<id>" roll on the dispatcher call from
+  UseAbility (0x33A3D0, return 0x73F75D), skipped for queued casts (+0x258); cast via the Triggers queue primitive.
+  Locator verified on the real exe; tests pass; deployed, pinned. NOT RUN IN THE GAME. Open: does slow need a
+  duration on the amplified abilities; is +0x258 really set while a queued cast dispatches.
+  2026-11-12: several stackers / triggers per ability (owner request): stacker_target "self" (own stacker to the
+  caster; engine's per-target application skipped via a detour on ApplyStacks 0x411C30 when called from the stacker
+  routine, return 0x352042), stackers [{stacker,count,target self|target,chance}], triggers / trigger_ability.
+  Locator verified on the real exe; tests pass; deployed. NOT RUN IN THE GAME. Makes Falling Star / Astral Step
+  stacker_target and Astral's trigger_ability (Shatterfrost Surge Trigger) work.
+
 STANDING RULES FROM THE OWNER (keep following them)
 - Read-only against the game files. Do NOT install or modify anything in the game folder without an
   explicit instruction. Do not launch the game unprompted.
@@ -293,6 +325,20 @@ WHAT EXISTS (all tested with synthetic fixtures)
 - Real plugins live in plugins/<name>/ and build to .build\plugins\ (never into the synthetic plugin-dir the tests use).
   Currently: AbilityBarProbe (log-only).
 - Packaging: scripts/package.ps1 -> BugSplat64.dll, INI template, notices (Lua MIT), SHA256SUMS. Installs nothing.
+
+SESSION 2026-12-05: GAME UPDATE 0.10.7 (exe 48b8f5cf), owner: "update the extender for recent soulash 2 update"
+- Proxy survived the update (vendor DLL unchanged 4016763c). Game NOT started on 0.10.7 yet.
+- New offline update check: `native-tests.exe --layouts <exe>` (tests/layout_oracle.inc) maps the exe without running
+  it and runs every plugin's anchor lookup + layout locator; scripts\CheckGameUpdate.cmd (owner: "add a batch file for
+  those") wraps it with the build hash and repair-install report. The anchor scanners moved from plugin_services.cpp
+  to src/image_anchors.hpp so the check and the proxy share one implementation.
+- 0.10.7 broke three locators, now fixed (synthetic tests for both builds): ExtraEffects + MagicScaling (dispatcher call
+  site, plugins/common/dispatch_site.hpp) and AbilityPassives (collector recompiled, Shape0107). Details and RVAs in
+  docs/game-notes.md. All nine plugins verify offline; rebuilt, deployed and re-pinned.
+- Installed proxy is still the 2026-11-09 build (works on 0.10.7; nothing in the core is build-specific). Updating it is
+  optional (repair-install.ps1 -UpdateProxy -Apply).
+- To check in game: compat-report.txt says 8 active / 0 need attention; ExtraEffects chance effects and AbilityPassives
+  grants still behave; the new passive on/off toggle vs AbilityPassives grants.
 
 OPEN WORK, PRIORITISED
 
@@ -371,7 +417,15 @@ OPEN WORK, PRIORITISED
    - Verify anchors (RTTI MainMenuScreen, DrawActionBar, "Loading mods:" string) at runtime.
    - Verify the first game-hook candidate: a "data about to load" message at the mod-loading entry
      (0x4DDB70 in 924e1ef3; was 0x4D9760 in d10cec5f), keyed by exe SHA-256.
-   - Re-check the recorded null-write crash (older build 7cec802f RVA 0x6E7E52) against the current build.
+   - (done 2026-11-09) The recorded null-write crash is the game's terminate funnel (0x6F3A10 on 526b6ab4): every
+     uncaught C++ exception ends there. The core crash record now names the thread's last C++ throw
+     (last_cpp_exception_same_thread) and unwinds 32 frames. The 2026-11-07 crash = std::map::at out_of_range in the
+     stack-damage walk 0x4B6AB0 (effect types 13/73 without a map entry; docs/game-notes.md). NEEDS the owner to
+     install the new proxy (repair-install.ps1 -UpdateProxy -Apply); the installed one is still a2ebdff3.
+     (2026-11-10) Effects 13/73 = resistance / resistance_percent; the map holds the resisted damage type, which
+     vanilla always gives via effects.damage_type. Seven arendeth abilities lacked it and were fixed (game-notes.md).
+     Not confirmed in game that this was the 11-07 crash. Open: add the rule to s2_quality.py / audit-mods
+     (SkillCreator, owner's call); optional guard plugin that skips the bad effect instead of crashing.
 
 4. HARDENING / HOUSEKEEPING
    - (done 2026-11-04) untrack tools/__pycache__; __pycache__ in .gitignore.

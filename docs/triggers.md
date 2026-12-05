@@ -371,7 +371,7 @@ centre of their area; that is what throwing items should use.
 | world map, z-level layer | `0x7C4930`, `0x7BD010` | static world map; 0x42 entries `{0, 0, z}` at `+0x74` (stride 12) select the layer at `+0x390 + i*8`, else `+0x5A0`; bounds `x < layer+8`, `y < layer+0xC` |
 | RemoveFromTile(layer, entity, const int xy[2]) | `0x6BB3D0` | erases the entity from the tile's 0x68-byte entries and from the layer's entity set `+0x80` (the exact inverse of the add `0x6B9FA0`) |
 | DestroyEntity(ctx, entity) | `0x7CBD50` | FNV-1a lookup in the context's entity map, removes every component; BaseAttack (`"BaseAttack {}: Deleted entity {}"`) uses it for spent ammo |
-| queued-ability consumer | `0x744050` | pops `AbilityUser+0x230`, aims at the **last point of `AbilityUser+0x188`** (`vector<{x,y,z}>`, begin/end/capacity) when non-empty, else at the target entity's position; for `aoe_tile` (target enum 9 at `Ability+0xB8`) / `aoe_target` (7) it computes the area around that point (`0x410910`) and stores it back into `+0x188`; sets `+0x258` (no triggers) |
+| queued-ability consumer | `0x744050` | pops `AbilityUser+0x230`, aims at the **last point of `AbilityUser+0x188`** (`vector<{x,y,z}>`, begin/end/capacity) when non-empty, else at the target entity's position; for `aoe_tile` (target enum 9 at `Ability+0xB8`) / `aoe_target` (7) it computes the area around that point (`0x410910`) and stores it back into `+0x188`; sets `+0x258` (no triggers). Switch on the target enum: 5 aims at the caster's own position, 7 / 8 / 9 build an area, every other value (`any` = 1, `tile` = 2, `item` = 3, `random` = 0x12, `actor`, ...; parser `0x425250`) takes the default path and aims at the target point; no range check |
 
 ### 8.2 What the plugin does
 

@@ -283,6 +283,53 @@ as described below (the build prints each SHA-256).
   overwritten. Ships with `Variants.ini` `Mode=log` (logs what would change);
   `Mode=active` loads the variants. Not yet run in the game. See
   [docs/variants.md](docs/variants.md).
+- `MagicScaling.dll` (`plugins/magic_scaling`): **bleed and knockback that
+  scale with Magic Power**. An ability with `"bleed_magic": 1` or
+  `"knockback_magic": 1` in its `effects` (base file or extender variant) uses
+  the caster's Magic Power where the game uses Strength: in its bleed amount
+  and in its knockback collision damage. Detours the engine's ability bleed and
+  knockback routines and the Strength getter; the getter only changes its
+  answer for those routines' own call sites (return address checked). Located
+  per build from code patterns, nothing hooked while no ability opts in. Ships
+  with `MagicScaling.ini` `Mode=log` (logs Strength and the Magic Power that
+  would be used); `Mode=active` applies it. Not yet run in the game. See
+  [docs/magic-scaling.md](docs/magic-scaling.md).
+- `AbilityPassives.dll` (`plugins/ability_passives`): **abilities that grant
+  passives while they last**. `<mod>\extender\ability_passives.json` names, per
+  ability, passives from any `passives.json`; while the ability is one of an
+  entity's active effects (or it carries `min_stacks` live stacks of it), the
+  game treats those passives as learned, so buffs, debuffs and stackers can use
+  every passive effect (`on_attack_cast`, `critical_damage`,
+  `trigger_ability_on_cast`, ...). Detours the game's passive collector and adds
+  the passives with the game's own condition check and copy code; nothing is
+  written to the entity. Ships with `AbilityPassives.ini` `Mode=log`. Not yet
+  run in the game. See [docs/ability-passives.md](docs/ability-passives.md).
+- `EffectValues.dll` (`plugins/effect_values`): **`secondary_value` /
+  `third_value` for abilities**. The game reads an effect's two extra values
+  only from socketed amplifiers; `<mod>\extender\ability_values.json` gives an
+  ability its own (`consume_tick_damage` heal 0.25, `effect_per_stack` stun
+  0.04, `resistance` frost, ...), in the amplifier bonus shape and the game's
+  own encodings. Detours the two value getters; an amplifier's value still
+  wins. Ships with `EffectValues.ini` `Mode=log`. Not yet run in the game. See
+  [docs/effect-values.md](docs/effect-values.md).
+- `ExtraEffects.dll` (`plugins/extra_effects`): **effect keys the game does not
+  know, made to work**, in abilities, amplifiers and stackers.
+  `critical_hit`, `slow` and `target_resistance` are read as
+  `critical_hit_chance`, a positive (slower) `movement_speed` and `resistance_percent`
+  with its damage type (detours on the game's value and secondary value
+  parsers); `repeat_chance` and `apply_chance` (`"cast_ability_on_hit:<id>"`
+  plus a chance) roll on every real cast and cast through the engine's own
+  queued-ability primitive (detour on the effect dispatcher, UseAbility's call
+  only; queued casts never roll). Abilities can also carry several stackers and
+  triggers at once: `stacker_target: "self"`, `stackers` (each on the caster or
+  its target) and `triggers` / `trigger_ability`, applied through the engine's
+  apply-stacks primitive (`0x411C30`). Summons can scale with the summoner's
+  Magic Power (`summon_magic_stacker` + `summon_magic_ratio`: each summon gets
+  that many stacks of a buff stacker; detour on the summon creation routine
+  `0x4133A0`), and a trigger stacker fed by `turn_damage_to_stacks` can cast
+  once per N stacks (`casts_per_stacks` / `max_casts` in `ability_stackers.json`;
+  the damage routine's apply-stacks call, returning to `0x33E6B1`). Ships with `ExtraEffects.ini` `Mode=log`. Not
+  yet run in the game. See [docs/extra-effects.md](docs/extra-effects.md).
 
 Plugin INI templates (`plugins/<name>/<Name>.ini`) are deployed next to the
 DLLs; an existing INI keeps its values and only gains options the template has
@@ -459,14 +506,19 @@ bootstrap loads only the single DLL named by the manifest.
   paths in stack attribution.
   If the fault occurs on the loader worker while Windows is mapping the DLL or
   while the plugin initializer runs, the crash record includes the active
-  `module_operation_in_progress` path even before module registration. The
-  exception handler ignores
-  non-access-violation exceptions, reuses that
+  `module_operation_in_progress` path even before module registration. For an
+  MSVC C++ exception (`0xE06D7363`) the handler only notes, per thread and
+  without I/O, the thrown type, `what()` (for `std::exception`) and the throw
+  stack, then lets the exception continue. If that thread later hits an access
+  violation, the record carries the note as `last_cpp_exception_same_thread`.
+  This matters because the game's terminate handler turns every uncaught C++
+  exception into the same deliberate null write (docs/game-notes.md). The
+  handler ignores all other non-access-violation exceptions, reuses that
   cached metadata, and writes the access-violation code, address, operation,
   target address, exception flags/parameter count, process/thread IDs, captured
   x64 instruction/stack/frame pointers and general-purpose registers, plus
   best-effort module/RVA attribution for the exception and instruction addresses
-  from cached module ranges. It also attempts a bounded 12-frame x64 unwind
+  from cached module ranges. It also attempts a bounded 32-frame x64 unwind
   from the captured exception context using Windows unwind metadata; frames are
   labeled with module path and RVA, not function names. This is best-effort:
   optimized code, missing unwind metadata, stack corruption, or modules not
@@ -574,7 +626,10 @@ against filesystem reparse points or concurrent changes.
 `BugSplat64.dll` and removes the proxy.** Nothing in this project can survive
 that, because the extender is loaded by being that file. After any game update:
 
-1. Close the game.
+1. Close the game. With a build of this repository, double-click
+   `scripts\CheckGameUpdate.cmd`: it shows the new build, whether the proxy is
+   still installed, and one OK/FAIL line per plugin from an offline check of
+   the new executable (`native-tests.exe --layouts`). It changes nothing.
 2. Run `scripts\check-install.ps1 -GameDir "<Soulash 2 folder>"`. It reports
    `EXTENDER NOT INSTALLED` when the vendor file is back, a changed vendor DLL,
    a build that `docs/game-notes.md` does not know, and plugin or chain files

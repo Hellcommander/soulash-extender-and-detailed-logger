@@ -4,6 +4,7 @@
 #include "effects.hpp"
 #include "script_sandbox.hpp"
 #include "x64_length.hpp"
+#include "image_anchors.hpp"
 #include "update_guard_logic.hpp"
 #include "../plugins/common/ability_bar_layout.hpp"
 #include "../plugins/common/test_bot_script.hpp"
@@ -16,6 +17,14 @@
 #include "../plugins/common/variant_index.hpp"
 #include "../plugins/common/throw_layout.hpp"
 #include "../plugins/common/throw_rules.hpp"
+#include "../plugins/common/magic_scaling_layout.hpp"
+#include "../plugins/common/magic_scaling_rules.hpp"
+#include "../plugins/common/ability_passive_layout.hpp"
+#include "../plugins/common/ability_passive_rules.hpp"
+#include "../plugins/common/effect_values_layout.hpp"
+#include "../plugins/common/effect_values_rules.hpp"
+#include "../plugins/common/extra_effects_layout.hpp"
+#include "../plugins/common/extra_effects_rules.hpp"
 
 #include <windows.h>
 
@@ -23,6 +32,7 @@
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <stdexcept>
 #include <cstdint>
 #include <cstdio>
 #include <cctype>
@@ -789,6 +799,11 @@ namespace
 #include "trigger_tests.inc"
 #include "variant_tests.inc"
 #include "throw_tests.inc"
+#include "magic_scaling_tests.inc"
+#include "ability_passive_tests.inc"
+#include "effect_values_tests.inc"
+#include "extra_effects_tests.inc"
+#include "layout_oracle.inc"
 
     // Child side of the debugger fallback test. Loads the proxy but never
     // calls any BugSplat export, so only the DllMain fallback can start it.
@@ -1481,6 +1496,21 @@ namespace
                 }
                 Check(RaiseSyntheticFirstChanceException(),
                     "diagnostics observer ignores unrelated first-chance exceptions");
+                if (!rewriteAddress)
+                {
+                    // Caught here; the crash record must still name it as the
+                    // thread's last C++ throw (the game's terminate path).
+                    bool caught = false;
+                    try
+                    {
+                        throw std::runtime_error("synthetic \"caught\" failure");
+                    }
+                    catch (const std::exception&)
+                    {
+                        caught = true;
+                    }
+                    Check(caught, "synthetic C++ exception is thrown and caught before the fault");
+                }
                 PVOID rewriteHandler = nullptr;
                 if (rewriteAddress)
                 {
@@ -1742,8 +1772,24 @@ namespace
                     }
                     return count;
                 }();
-                Check(frameCount <= 12,
-                    "crash stack trace never exceeds its fixed 12-frame limit");
+                Check(frameCount <= 32,
+                    "crash stack trace never exceeds its fixed 32-frame limit");
+                const std::size_t cppPosition =
+                    mappedLog.find(" last_cpp_exception_same_thread={age_ms=", exceptionPosition);
+                Check(cppPosition != std::string::npos,
+                    "crash record carries the thread's last C++ throw");
+                if (cppPosition != std::string::npos)
+                {
+                    const std::size_t cppEnd = mappedLog.find("\r\n", cppPosition);
+                    const std::string cpp = mappedLog.substr(cppPosition, cppEnd - cppPosition);
+                    Check(cpp.find(" type=.?AVruntime_error@std@@") != std::string::npos,
+                        "last C++ throw names the thrown type");
+                    Check(cpp.find(" what=\"synthetic 'caught' failure\"") != std::string::npos,
+                        "last C++ throw carries what() with quotes neutralised");
+                    Check(cpp.find(" throw_stack=native-tests.exe+0x") != std::string::npos,
+                        "throw stack starts at the throwing module, past the dispatcher frames");
+                    Check(cpp.back() == '}', "last C++ throw field is closed");
+                }
                 Check(mappedLog.find("exception code=0xC0000005 flags=0x")
                         != std::string::npos
                         && mappedLog.find(" parameters=2 pid=") != std::string::npos,
@@ -1773,6 +1819,8 @@ namespace
                     "unknown fault address is reported as unmapped");
                 Check(unknownLog.find("preceding_file_issue_same_thread=") == std::string::npos,
                     "crash record omits a file breadcrumb that was not reported on its thread");
+                Check(unknownLog.find("last_cpp_exception_same_thread=") == std::string::npos,
+                    "crash record omits a C++ throw when the thread never threw");
         }
 
         DeleteFileW(mappedLogPath.c_str());
@@ -1799,6 +1847,7 @@ namespace
             << "       native-tests.exe --conditions-discovery <proxy-dll> <fake-original-dll> <mods-dir> <log-path>\n"
             << "       native-tests.exe --scripts <proxy-dll> <fake-original-dll> <script-dir> <log-path>\n"
             << "       native-tests.exe --chain <proxy-dll> <fake-original-dll> <extender-dll> <extender-sha256> <default|require-hash>\n"
+            << "       native-tests.exe --layouts <game-exe>   (update check: every plugin's game code on that build)\n"
             << "       native-tests.exe --decoder-oracle <image> <dumpbin-disasm-nobytes-listing>\n"
             << "       native-tests.exe --missing <proxy-dll>\n"
             << "       native-tests.exe --missing-child <proxy-dll>\n"
@@ -1824,6 +1873,14 @@ int wmain(int argc, wchar_t* argv[])
         TestThrowLayout();
         TestThrowMemory();
         TestThrowRules();
+        TestMagicScalingLayout();
+        TestMagicScalingRules();
+        TestAbilityPassiveLayout();
+        TestAbilityPassiveRules();
+        TestEffectValuesLayout();
+        TestEffectValuesRules();
+        TestExtraEffectsLayout();
+        TestExtraEffectsRules();
         TestTestBotScript();
         TestTestBotCapture();
         TestTestBotStatus();
@@ -1879,6 +1936,11 @@ int wmain(int argc, wchar_t* argv[])
     if (argc == 3 && std::wstring_view(argv[1]) == L"--effects")
     {
         return RunEffectsTests(argv[2]);
+    }
+
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--layouts")
+    {
+        return RunLayoutOracle(argv[2]);
     }
 
     if (argc == 6 && std::wstring_view(argv[1]) == L"--ability-bar-layout")

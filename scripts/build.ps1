@@ -180,6 +180,50 @@ $variantsExports = & dumpbin.exe /nologo /exports $variantsPath
 if ($LASTEXITCODE -ne 0 -or ($variantsExports -join "`n") -notmatch 'SoulashExtenderPluginLoad') {
     throw 'Variants.dll does not export SoulashExtenderPluginLoad.'
 }
+$magicScalingPath = Join-Path $realPluginDirectory 'MagicScaling.dll'
+& cl.exe /nologo /std:c++17 /EHsc /W4 /WX /LD /I $includeDirectory /I $sourceDirectory `
+    "/Fo$objectDirectory" `
+    (Join-Path $repoRoot 'plugins\magic_scaling\magic_scaling.cpp') `
+    (Join-Path $sourceDirectory 'conditions.cpp') `
+    /Fe:$magicScalingPath
+if ($LASTEXITCODE -ne 0) { throw 'Building the magic scaling plugin failed.' }
+$magicScalingExports = & dumpbin.exe /nologo /exports $magicScalingPath
+if ($LASTEXITCODE -ne 0 -or ($magicScalingExports -join "`n") -notmatch 'SoulashExtenderPluginLoad') {
+    throw 'MagicScaling.dll does not export SoulashExtenderPluginLoad.'
+}
+$abilityPassivesPath = Join-Path $realPluginDirectory 'AbilityPassives.dll'
+& cl.exe /nologo /std:c++17 /EHsc /W4 /WX /LD /I $includeDirectory /I $sourceDirectory `
+    "/Fo$objectDirectory" `
+    (Join-Path $repoRoot 'plugins\ability_passives\ability_passives.cpp') `
+    (Join-Path $sourceDirectory 'conditions.cpp') `
+    /Fe:$abilityPassivesPath
+if ($LASTEXITCODE -ne 0) { throw 'Building the ability passives plugin failed.' }
+$abilityPassivesExports = & dumpbin.exe /nologo /exports $abilityPassivesPath
+if ($LASTEXITCODE -ne 0 -or ($abilityPassivesExports -join "`n") -notmatch 'SoulashExtenderPluginLoad') {
+    throw 'AbilityPassives.dll does not export SoulashExtenderPluginLoad.'
+}
+$effectValuesPath = Join-Path $realPluginDirectory 'EffectValues.dll'
+& cl.exe /nologo /std:c++17 /EHsc /W4 /WX /LD /I $includeDirectory /I $sourceDirectory `
+    "/Fo$objectDirectory" `
+    (Join-Path $repoRoot 'plugins\effect_values\effect_values.cpp') `
+    (Join-Path $sourceDirectory 'conditions.cpp') `
+    /Fe:$effectValuesPath
+if ($LASTEXITCODE -ne 0) { throw 'Building the effect values plugin failed.' }
+$effectValuesExports = & dumpbin.exe /nologo /exports $effectValuesPath
+if ($LASTEXITCODE -ne 0 -or ($effectValuesExports -join "`n") -notmatch 'SoulashExtenderPluginLoad') {
+    throw 'EffectValues.dll does not export SoulashExtenderPluginLoad.'
+}
+$extraEffectsPath = Join-Path $realPluginDirectory 'ExtraEffects.dll'
+& cl.exe /nologo /std:c++17 /EHsc /W4 /WX /LD /I $includeDirectory /I $sourceDirectory `
+    "/Fo$objectDirectory" `
+    (Join-Path $repoRoot 'plugins\extra_effects\extra_effects.cpp') `
+    (Join-Path $sourceDirectory 'conditions.cpp') `
+    /Fe:$extraEffectsPath
+if ($LASTEXITCODE -ne 0) { throw 'Building the extra effects plugin failed.' }
+$extraEffectsExports = & dumpbin.exe /nologo /exports $extraEffectsPath
+if ($LASTEXITCODE -ne 0 -or ($extraEffectsExports -join "`n") -notmatch 'SoulashExtenderPluginLoad') {
+    throw 'ExtraEffects.dll does not export SoulashExtenderPluginLoad.'
+}
 # INI templates ship next to the DLLs; an existing INI at the destination is kept.
 Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\ability_bar_wheel\AbilityBarWheel.ini') `
     -Destination (Join-Path $realPluginDirectory 'AbilityBarWheel.ini') -Force
@@ -191,6 +235,14 @@ Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\triggers\Triggers.ini') `
     -Destination (Join-Path $realPluginDirectory 'Triggers.ini') -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\variants\Variants.ini') `
     -Destination (Join-Path $realPluginDirectory 'Variants.ini') -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\magic_scaling\MagicScaling.ini') `
+    -Destination (Join-Path $realPluginDirectory 'MagicScaling.ini') -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\ability_passives\AbilityPassives.ini') `
+    -Destination (Join-Path $realPluginDirectory 'AbilityPassives.ini') -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\effect_values\EffectValues.ini') `
+    -Destination (Join-Path $realPluginDirectory 'EffectValues.ini') -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\extra_effects\ExtraEffects.ini') `
+    -Destination (Join-Path $realPluginDirectory 'ExtraEffects.ini') -Force
 
 # Deploy the real plugins into the game's SoulashExtender\Plugins folder.
 if ($GameDir) {

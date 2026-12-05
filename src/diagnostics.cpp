@@ -11,7 +11,15 @@ namespace
 {
     constexpr std::size_t MetadataCapacity = 32768;
     constexpr unsigned MaximumModules = 128;
-    constexpr unsigned MaximumStackFrames = 12;
+    // 32, not 12: when the game's terminate handler turns an uncaught C++
+    // exception into its deliberate null write, the stack runs through the
+    // CRT and the exception dispatcher (about 12 frames) before it reaches
+    // the game's throw site, which is the frame that names the defect.
+    constexpr unsigned MaximumStackFrames = 32;
+    constexpr unsigned MaximumThrowFrames = 24;
+    constexpr unsigned PrintedThrowFrames = 12;
+    constexpr DWORD CppExceptionCode = 0xE06D7363;
+    constexpr ULONG_PTR CppExceptionMagic = 0x19930520;
     constexpr std::size_t ModulePathCapacity = 1024;
     constexpr std::size_t ModuleIdCapacity = 129;
     constexpr std::uint64_t MaximumExecutableHashBytes = 512ull * 1024 * 1024;
@@ -48,6 +56,23 @@ namespace
     volatile LONG g_activeModuleThreadId = 0;
     char g_activeModuleOperation[1536]{};
     std::size_t g_activeModuleOperationLength = 0;
+    HMODULE g_selfModule = nullptr;
+    HMODULE g_dispatchModules[5]{};
+
+    // The most recent C++ throw on each thread, filled by the vectored handler
+    // without I/O or locks. A crash on the same thread soon after names it:
+    // the game's terminate handler (0x6F3A10 in 526b6ab4) reports every
+    // uncaught C++ exception as the same null write, so this is the only
+    // record of which exception it was.
+    struct CppThrowRecord
+    {
+        ULONGLONG tick = 0;
+        unsigned frameCount = 0;
+        void* frames[MaximumThrowFrames]{};
+        char type[128]{};
+        char what[256]{};
+    };
+    thread_local CppThrowRecord t_lastCppThrow;
 
     struct Buffer
     {
@@ -617,10 +642,199 @@ namespace
         }
     }
 
+    // Printable ASCII only; '"', '{' and '}' become '\'' / '(' / ')' so the
+    // text cannot end the quoted or braced field it is written into.
+    void CopyPrintable(const char* text, char* out, std::size_t size)
+    {
+        std::size_t n = 0;
+        while (text[n] != '\0' && n + 1 < size)
+        {
+            char c = text[n];
+            if (c < 0x20 || c > 0x7e) c = '?';
+            else if (c == '"') c = '\'';
+            else if (c == '{') c = '(';
+            else if (c == '}') c = ')';
+            out[n] = c;
+            ++n;
+        }
+        out[n] = '\0';
+    }
+
+    // MSVC x64 throw record: [0] magic, [1] thrown object, [2] ThrowInfo*,
+    // [3] image base of the thrower. ThrowInfo+0xC -> CatchableTypeArray
+    // {count, rva[]}; CatchableType+4 -> TypeDescriptor, name at +0x10. The
+    // first entry is the thrown type itself; what() of anything derived from
+    // std::exception is the char* at object+8 (__std_exception_data). Plain C
+    // body: no C++ objects may live in a __try function.
+    void DescribeCppThrow(const EXCEPTION_RECORD* record, CppThrowRecord& out)
+    {
+        out.type[0] = '\0';
+        out.what[0] = '\0';
+        __try
+        {
+            if (record->NumberParameters < 4 || record->ExceptionInformation[0] != CppExceptionMagic)
+            {
+                return;
+            }
+            const auto* object = reinterpret_cast<const unsigned char*>(record->ExceptionInformation[1]);
+            const auto* throwInfo = reinterpret_cast<const unsigned char*>(record->ExceptionInformation[2]);
+            const auto* base = reinterpret_cast<const unsigned char*>(record->ExceptionInformation[3]);
+            if (throwInfo == nullptr || base == nullptr)
+            {
+                return;
+            }
+            const unsigned char* array = base + *reinterpret_cast<const std::uint32_t*>(throwInfo + 12);
+            const auto count = *reinterpret_cast<const std::int32_t*>(array);
+            if (count <= 0 || count > 64)
+            {
+                return;
+            }
+            bool isStdException = false;
+            for (std::int32_t index = 0; index < count; ++index)
+            {
+                const unsigned char* catchable =
+                    base + *reinterpret_cast<const std::uint32_t*>(array + 4 + index * 4);
+                const unsigned char* descriptor =
+                    base + *reinterpret_cast<const std::uint32_t*>(catchable + 4);
+                const char* name = reinterpret_cast<const char*>(descriptor + 16);
+                if (index == 0)
+                {
+                    CopyPrintable(name, out.type, sizeof(out.type));
+                }
+                if (std::strcmp(name, ".?AVexception@std@@") == 0)
+                {
+                    isStdException = true;
+                }
+            }
+            if (isStdException && object != nullptr)
+            {
+                const char* text = *reinterpret_cast<const char* const*>(object + 8);
+                if (text != nullptr)
+                {
+                    CopyPrintable(text, out.what, sizeof(out.what));
+                }
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+    }
+
+    void RecordCppThrow(const EXCEPTION_RECORD* record)
+    {
+        CppThrowRecord& last = t_lastCppThrow;
+        last.tick = GetTickCount64();
+        DescribeCppThrow(record, last);
+        last.frameCount = RtlCaptureStackBackTrace(0, MaximumThrowFrames, last.frames, nullptr);
+    }
+
+    // True for frames of the exception machinery above a throw site: this
+    // handler, the dispatcher, RaiseException and the C++ runtime's throw.
+    // Uses only the cached module lists and handles resolved at start: the
+    // crash path must not take the loader lock.
+    bool IsDispatchFrame(std::uintptr_t address, const CachedModule* liveModules, LONG liveModuleCount)
+    {
+        const CachedModule* module = FindModule(address, liveModules, liveModuleCount);
+        if (module == nullptr)
+        {
+            return false;
+        }
+        if (module->base == reinterpret_cast<std::uintptr_t>(g_selfModule))
+        {
+            return true;
+        }
+        for (HMODULE dispatch : g_dispatchModules)
+        {
+            if (dispatch != nullptr && module->base == reinterpret_cast<std::uintptr_t>(dispatch))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // "Soulash 2.exe+0x4B7A10": file name of the cached module plus the RVA.
+    void AppendCompactAddress(
+        Buffer& record, std::uintptr_t address, const CachedModule* liveModules, LONG liveModuleCount)
+    {
+        const CachedModule* module = FindModule(address, liveModules, liveModuleCount);
+        if (module == nullptr)
+        {
+            AppendHex(record, address, static_cast<unsigned>(sizeof(void*) * 2));
+            return;
+        }
+        const char* name = module->path;
+        for (const char* cursor = module->path; *cursor != '\0'; ++cursor)
+        {
+            if (*cursor == '\\' || *cursor == '/')
+            {
+                name = cursor + 1;
+            }
+        }
+        Append(record, name);
+        Append(record, "+");
+        const std::uintptr_t rva = address - module->base;
+        unsigned digits = 1;
+        while (digits < sizeof(void*) * 2 && (rva >> (digits * 4)) != 0)
+        {
+            ++digits;
+        }
+        AppendHex(record, rva, digits);
+    }
+
+    void AppendLastCppThrow(Buffer& record, const CachedModule* liveModules, LONG liveModuleCount)
+    {
+        const CppThrowRecord& last = t_lastCppThrow;
+        if (last.tick == 0)
+        {
+            return;
+        }
+        Append(record, " last_cpp_exception_same_thread={age_ms=");
+        AppendDecimal64(record, GetTickCount64() - last.tick);
+        Append(record, " type=");
+        Append(record, last.type[0] != '\0' ? last.type : "<unknown>");
+        if (last.what[0] != '\0')
+        {
+            Append(record, " what=\"");
+            Append(record, last.what);
+            Append(record, "\"");
+        }
+        Append(record, " throw_stack=");
+        unsigned first = 0;
+        while (first < last.frameCount
+            && IsDispatchFrame(reinterpret_cast<std::uintptr_t>(last.frames[first]), liveModules, liveModuleCount))
+        {
+            ++first;
+        }
+        if (first == last.frameCount)
+        {
+            first = 0;
+        }
+        unsigned printed = 0;
+        for (unsigned index = first; index < last.frameCount && printed < PrintedThrowFrames; ++index, ++printed)
+        {
+            if (printed != 0)
+            {
+                Append(record, " < ");
+            }
+            AppendCompactAddress(
+                record, reinterpret_cast<std::uintptr_t>(last.frames[index]), liveModules, liveModuleCount);
+        }
+        Append(record, "}");
+    }
+
     LONG CALLBACK LogException(PEXCEPTION_POINTERS exceptionInfo)
     {
-        if (exceptionInfo == nullptr || exceptionInfo->ExceptionRecord == nullptr
-            || exceptionInfo->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
+        if (exceptionInfo == nullptr || exceptionInfo->ExceptionRecord == nullptr)
+        {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        if (exceptionInfo->ExceptionRecord->ExceptionCode == CppExceptionCode)
+        {
+            RecordCppThrow(exceptionInfo->ExceptionRecord);
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        if (exceptionInfo->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
         {
             return EXCEPTION_CONTINUE_SEARCH;
         }
@@ -777,6 +991,7 @@ namespace
                     }
                     Append(record, "}");
                 }
+                AppendLastCppThrow(record, liveModules, liveModuleCount);
                 Append(record, "\r\n");
 
                 WriteFile(g_logFile, record.bytes, static_cast<DWORD>(record.length), &written, nullptr);
@@ -1396,6 +1611,15 @@ extern "C" SOULASH_DIAGNOSTICS_EXPORT BOOL WINAPI SoulashDiagnosticsStart(const 
         return FALSE;
     }
 
+    g_selfModule = self;
+    // Frames of these modules sit between a C++ throw site and the handler;
+    // a module loaded later (VCRUNTIME140_1) is simply not skipped.
+    const wchar_t* const dispatchNames[] = {
+        L"ntdll.dll", L"KERNELBASE.dll", L"VCRUNTIME140.dll", L"VCRUNTIME140_1.dll", L"ucrtbase.dll"};
+    for (std::size_t index = 0; index < sizeof(dispatchNames) / sizeof(dispatchNames[0]); ++index)
+    {
+        g_dispatchModules[index] = GetModuleHandleW(dispatchNames[index]);
+    }
     InterlockedExchange(&g_started, 1);
     return TRUE;
 }

@@ -8,8 +8,9 @@ is listed under.** Reproduce them with `tools/pe_xrefs.py`.
 
 | Build | `version.txt` | SHA-256 (first 8) | Seen in |
 | --- | --- | --- | --- |
-| newest | 0.10.6.1 | `526b6ab4` | Steam update 2026-11-06; plugins verified the ability-bar layout at load (see below) |
-| previous | 0.10.5.1 | `60b72c10` | Steam update 2026-10-31; ability-bar layout re-verified (see below) |
+| newest | 0.10.7 | `48b8f5cf` | Steam update 2026-12-05; offline layout check (`--layouts`), three plugins re-verified (see below) |
+| previous | 0.10.6.1 | `526b6ab4` | Steam update 2026-11-06; plugins verified the ability-bar layout at load (see below) |
+| older | 0.10.5.1 | `60b72c10` | Steam update 2026-10-31; ability-bar layout re-verified (see below) |
 | older | 0.10.4.0.1 | `924e1ef3` | game moved to `D:\games\Steam\...`; re-verified below; ability-bar probe runs |
 | older | 0.10.3.4 | `d10cec5f` | analysed in the sections below |
 | older | unknown | `7cec802f` | `proxy-crash.log` (2026-09-28), 23 crashes |
@@ -76,6 +77,37 @@ The BugSplat call is still the first thing `main` does after `IsDebuggerPresent`
 so the load-point conclusions above hold. Anchors found by string or RTTI name
 survived; every fixed RVA shifted by roughly 0x4000-0x4300, which is exactly
 why plugins should use the anchor API rather than addresses.
+
+## Build `48b8f5cf` (0.10.7, 2026-12-05): three plugins needed new patterns
+
+Static, from `native-tests.exe --layouts` (run by `scripts\CheckGameUpdate.cmd`)
+before the game was started on this build. The Steam update kept the proxy
+(`BugSplat64.dll` still the extender, vendor file unchanged `4016763c`).
+
+On the unchanged plugins, every string and RTTI anchor was still found, and
+the ability-bar, trigger, throw and effect-value layouts verified as before.
+Three checks failed:
+
+| Plugin | What changed in 0.10.7 | Fix |
+| --- | --- | --- |
+| ExtraEffects, MagicScaling | `UseAbility::update` (`0x759E90`) calls the effect dispatcher (now `0x346750`) with the 4th argument loaded as `mov r9d,[rdi+1A0h]` instead of `mov r9d,[r9]`. It now also passes 3 stack arguments and uses the result as a bool. The stable part `mov r8,r13; mov edx,r14d; mov r12,[rsp+x]; mov rcx,[r12+8]; call` is unique in the function. | `plugins/common/dispatch_site.hpp` accepts both loads. The dispatcher detour already forwarded 8 arguments and the full return value. |
+| AbilityPassives | The passive collector (`0x2B0400`) was recompiled without a frame pointer: system in `r12`, locals on `rsp`. Same callees and offsets: check `0x2B1D60`, copy `0x2B6F00`, grow `0x2B5F50`, rebuild `0x2AD980`, table at `system+0x48`, index at `+0x70`, dirty flag at `+0x68`, `Passive` `0xB8` bytes, rows at `+0xA0`/`0x70`. New: a section for component 30 (the changelog's "Usable component can now grant one passive") with its own filter `0x2B2630`. | A second code shape in `ability_passive_layout.hpp` (`Shape0107`). The 0.10.6.1 shape is kept. |
+
+Other RVAs on this build, from the same run: `DrawActionBar` vtable
+`0x8FECD8`, player entity id global `0xB36AB8`, save-name singleton
+`0xB37790+0xC60`, on-cast trigger `0x4208C0`, on-attack `0x41E0B0`, kill
+`0x6F1660`, turn `0x5C85C0`, damage `0x4C7590`, parry `0x4C77C0`, attack end
+`0x6E9F70`, deflect `0x6670B0`, game clock `0x20990`, ability registry
+`0x8BAD0`, secondary/third value readers `0x41F460`/`0x41F550`.
+
+Changelog 0.10.7 items that may matter to mods using the extender, not yet
+checked in game:
+
+- Passives can now be switched off on the Skills screen; a disabled passive's
+  effects do not apply. Passives granted by AbilityPassives are added after
+  the game's own collection, so the toggle is not expected to affect them.
+- New Ring Square ability shape, `artifacts.json`, crafting animations,
+  `summon` and `ruin_settlement` commands: none of them touch hooked code.
 
 ## Build `526b6ab4` (0.10.6.1, 2026-11-06): extender survived the update
 
@@ -226,6 +258,59 @@ code. That is a lead, not a diagnosis: the function cannot be inspected
 because that executable is no longer installed, and the current build has
 different addresses. Next time it crashes with the current build the log will
 show whether the signature persists.
+
+### Resolved (2026-11-09): the "null write" is the game's crash funnel
+
+It persisted, and it is not a defect of its own. On `526b6ab4` the two
+crashes of 2026-11-07 fault at `0x6F3A12` (write to address 0) with this
+stack: `0x6F3A12` < ucrtbase < `0x81EBCA` < BugSplat64_original < ntdll <
+... < VCRUNTIME140 (the C++ throw). Static reading:
+
+- `0x6F3A10` is `xor eax,eax; mov dword ptr [rax],0Dh; ret`: a deliberate
+  null write. Function `0x6F3A60` registers it six times (terminate, purecall,
+  invalid-parameter and similar CRT handlers) so that BugSplat sees every
+  such failure as an access violation.
+- `0x81EB70` is the CRT's unhandled-exception filter: for an MSVC C++
+  exception (`0xE06D7363`) it calls `terminate()` (`0x8268A0`), which runs
+  the handler above.
+
+So **every uncaught C++ exception in the game ends as the same null write**,
+and the crash record alone cannot tell them apart. `0x6E7E52` on `7cec802f`
+(23 of the 24 old records) is very likely the same funnel; that exe is gone,
+so this cannot be checked.
+
+The second 2026-11-07 crash was named by the Triggers plugin's first-chance
+exception log 5 s before it: `std::out_of_range` "invalid map<K, T> key",
+thrown by `std::map::at` (`0x822540`) from `0x4B7A0B`, in `0x4B6AB0`, called
+from `0x4B3F1A` < `0x4B4132` < `0x33E92C` (the `AbilityDamage` function
+`0x33D140`). `0x4B6AB0` walks the entity's active stacks (`+0x40` = stack
+count), fetches each stack's ability from the registry (`0x8B4A0`), and for
+every effect of type `13` (integer, `0x4B770C`) or `73` (float, `0x4B77B4`)
+calls `.at(type)` on a map inside the ability (`+0xC8` of the copied
+ability) and compares the mapped value with the damage kind being computed.
+When a stack's ability carries effect 13 or 73 but has no entry for that type
+in the map, `.at` throws, nothing catches it, and the game dies. Most likely
+a mod-defined stack whose damage-bound effect lacks its damage type. Effect
+13 is `resistance` and 73 is `resistance_percent` (parser `0x427372` /
+`0x4273B7`); the mapped value is an int compared with the damage kind, i.e. the
+resisted damage type. Every vanilla ability with `resistance` also sets
+`effects.damage_type` (Wet, Cold, the resist potions); the code that fills the
+`+0xC8` map from it was not located. On 2026-11-10 seven arendeth abilities
+had a lasting `resistance` without `damage_type` and were given one (Vitriol
+Step, Astral Overdrawn, Mana Shroud, Order from Chaos, Cinderstorm Ward,
+Stellar Ward, Bloodward). Rule for mods: never use `resistance` /
+`resistance_percent` without `effects.damage_type`. The first crash
+(06:38Z, pid 36436) predates the Triggers exception log, so its cause is
+unknown.
+
+Since 2026-11-09 the core crash record names this directly (proxy builds
+after that date; the installed proxy must be updated first):
+`last_cpp_exception_same_thread={age_ms=... type=.?AVout_of_range@std@@
+what="invalid map<K, T> key" throw_stack=Soulash 2.exe+0x822562 < Soulash
+2.exe+0x4B7A10 < ...}`. That field is the thread's most recent C++ throw. In
+the terminate path it is the uncaught one, because nothing else can be thrown
+between the throw and the funnel. The stack walk also goes to 32 frames
+instead of 12, so the throw site appears in `frame[...]` too.
 
 ## Not yet done
 
