@@ -117,3 +117,38 @@ void TestVariantIndex()
     Check(write.action == vx::Action::PassThrough && write.mod != nullptr && write.relative == L"abilities\\x.json",
         "variants: log-mode write passes through but names the mod");
 }
+void TestLinkedGameplay()
+{
+    using Group = soulash_plugins::LinkedGameplay;
+    SoulashExtenderInterface api{};
+    api.log = [](const char*) {};
+    for (unsigned int mask = 0; mask < 16; ++mask)
+    {
+        Group group;
+        bool active = false;
+        group.api = &api;
+        group.active = &active;
+        SoulashExtenderMessage vote{"Other", Group::Ready, 0, nullptr};
+        Group::Receive(&vote, &group);
+        for (int i = 3; i >= 0; --i)
+        {
+            if (!(mask & (1u << i))) continue;
+            vote.sender = Group::Members[i];
+            Group::Receive(&vote, &group);
+            Group::Receive(&vote, &group);
+        }
+        SoulashExtenderMessage done{"Other", SOULASH_EXTENDER_MSG_POSTPOSTLOAD, 0, nullptr};
+        Group::Receive(&done, &group);
+        Check(!active && !group.finished, "linked: only core may finalize");
+        done.sender = SOULASH_EXTENDER_CORE_SENDER;
+        Group::Receive(&done, &group);
+        Check(active == (mask == 15), "linked: require all four distinct plugins");
+        for (const char* id : Group::Members)
+        {
+            vote.sender = id;
+            Group::Receive(&vote, &group);
+        }
+        Group::Receive(&done, &group);
+        Check(active == (mask == 15), "linked: late votes cannot change loaded data");
+    }
+}

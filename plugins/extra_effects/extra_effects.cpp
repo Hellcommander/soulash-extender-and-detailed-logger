@@ -25,7 +25,7 @@
 #include "../common/extra_effects_layout.hpp"
 #include "../common/extra_effects_rules.hpp"
 #include "../common/game_state.hpp"
-#include "../common/plugin_status.hpp"
+#include "../common/linked_gameplay.hpp"
 #include "../common/trigger_layout.hpp"
 
 #include <windows.h>
@@ -85,6 +85,9 @@ namespace
     soulash_plugins::StartupReason g_startupReason;
 
     bool g_enabled = true;
+    soulash_plugins::LinkedGameplay g_group;
+    bool g_linked = false;
+    bool g_dataValid = true;
     bool g_active = false;
     bool g_aliases = true;
     unsigned int g_maxLogLines = 200;
@@ -178,6 +181,7 @@ namespace
         wchar_t mode[32]{};
         GetPrivateProfileStringW(L"ExtraEffects", L"Mode", L"log", mode, 32, iniPath);
         g_active = _wcsicmp(mode, L"active") == 0;
+        g_linked = _wcsicmp(mode, L"linked") == 0;
         const int lines = GetPrivateProfileIntW(L"ExtraEffects", L"MaxLogLines", 200, iniPath);
         g_maxLogLines = lines < 0 ? 0u : static_cast<unsigned int>(lines);
     }
@@ -252,7 +256,7 @@ namespace
         if (GetPrivateProfileIntW(L"Variants", L"Enabled", 1, ini.c_str()) == 0) return false;
         wchar_t mode[32]{};
         GetPrivateProfileStringW(L"Variants", L"Mode", L"log", mode, 32, ini.c_str());
-        return _wcsicmp(mode, L"active") == 0;
+        return _wcsicmp(mode, L"active") == 0 || (g_linked && _wcsicmp(mode, L"linked") == 0);
     }
 
     void LogChances(const std::string& mod, const char* kind, const std::string& id, const xe::Chances& chances)
@@ -1050,6 +1054,7 @@ namespace
             }
             if (g_index->StackCastRules() > 0)
             {
+                if (!g_stackCastsHooked) g_dataValid = false;
                 Log("casts_per_stacks: %s (turn_damage_to_stacks call returns to 0x%llX)",
                     g_stackCastsHooked ? "hooked"
                         : g_layout.damageStacksReturn == nullptr ? "NOT available (turn_damage_to_stacks call not found)"
@@ -1065,6 +1070,7 @@ namespace
                     summons = Detour(g_layout.createSummon, reinterpret_cast<void*>(&CreateSummonDetour),
                         g_createSummonOriginal, "summon creation");
                 }
+                if (!summons) g_dataValid = false;
                 Log("summon_magic_stacker: %s (create summon 0x%llX, called from 0x%llX; Magic Power 0x%llX)",
                     summons ? "hooked"
                         : g_layout.createSummon == nullptr ? "NOT available (summon creation not found)"
@@ -1109,6 +1115,7 @@ namespace
             g_extender->gameExecutableSha256[0] == '\0' ? "unknown " : g_extender->gameExecutableSha256, detail);
         const bool wantChances = !g_index->Empty();
         if (!aliases && !chances) return SOULASH_PLUGIN_STATUS_INACTIVE;
+        if (wantChances && (!g_castable || !g_stackable)) g_dataValid = false;
         if ((g_aliases && !aliases) || (wantChances && !chances)) return SOULASH_PLUGIN_STATUS_DEGRADED;
         return SOULASH_PLUGIN_STATUS_ACTIVE;
     }
@@ -1148,6 +1155,8 @@ extern "C" __declspec(dllexport) BOOL WINAPI SoulashExtenderPluginLoad(const Sou
     const unsigned int status = Install(detail, sizeof(detail));
     g_startupReason.End();
     soulash_plugins::ReportStatus(extender, status, detail);
+    if (g_linked)
+        g_group.Join(extender, g_active, status == SOULASH_PLUGIN_STATUS_ACTIVE && g_dataValid, detail);
     return TRUE;
 }
 

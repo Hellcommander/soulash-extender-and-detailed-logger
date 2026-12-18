@@ -222,14 +222,18 @@ namespace soulash_plugins
 
         // --- turn_damage_to_stacks: the damage routine's ApplyStacks call ---------
         static const int damageSite[] = {0x89, 0x44, 0x24, 0x28, 0xF3, 0x0F, 0x11, 0x7C, 0x24, 0x20, 0x45, 0x8B, 0x4D, 0x00,
-            0x45, 0x8B, 0xC7, 0x48, 0x8D, 0x95, Any, Any, 0x00, 0x00, 0x49, 0x8B, 0xCC, 0xE8};
+            Any, 0x8B, Any, 0x48, 0x8D, 0x95, Any, Any, 0x00, 0x00, 0x49, 0x8B, 0xCC, 0xE8};
         constexpr std::size_t damageLength = sizeof(damageSite) / sizeof(damageSite[0]);
         const unsigned char* damage = result.stacksVerified
             ? Find(region, region.imageBegin, static_cast<std::size_t>(region.imageEnd - region.imageBegin), damageSite)
             : nullptr;
         const unsigned char* damageAgain = damage == nullptr ? nullptr
             : Find(region, damage + 1, static_cast<std::size_t>(region.imageEnd - (damage + 1)), damageSite);
-        if (damage != nullptr && damageAgain == nullptr && Target(region, damage + damageLength) == result.applyStacks)
+        // mov r8d,r15d on the earlier build, mov r8d,esi on 0.10.7.1.
+        // Accept only the two observed encodings and the verified ApplyStacks destination.
+        const bool caster = damage && ((damage[14] == 0x45 && damage[16] == 0xC7)
+            || (damage[14] == 0x44 && damage[16] == 0xC6));
+        if (caster && damageAgain == nullptr && Target(region, damage + damageLength) == result.applyStacks)
         {
             result.damageStacksReturn = damage + damageLength + 4;
         }

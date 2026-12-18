@@ -16,7 +16,7 @@
 #include "../common/ability_bar_layout.hpp"
 #include "../common/effect_values_layout.hpp"
 #include "../common/effect_values_rules.hpp"
-#include "../common/plugin_status.hpp"
+#include "../common/linked_gameplay.hpp"
 
 #include <windows.h>
 
@@ -39,6 +39,9 @@ namespace
     soulash_plugins::StartupReason g_startupReason;
 
     bool g_enabled = true;
+    soulash_plugins::LinkedGameplay g_group;
+    bool g_linked = false;
+    bool g_dataValid = true;
     bool g_active = false;
     unsigned int g_maxLogLines = 200;
 
@@ -98,6 +101,7 @@ namespace
         wchar_t mode[32]{};
         GetPrivateProfileStringW(L"EffectValues", L"Mode", L"log", mode, 32, iniPath);
         g_active = _wcsicmp(mode, L"active") == 0;
+        g_linked = _wcsicmp(mode, L"linked") == 0;
         const int lines = GetPrivateProfileIntW(L"EffectValues", L"MaxLogLines", 200, iniPath);
         g_maxLogLines = lines < 0 ? 0u : static_cast<unsigned int>(lines);
     }
@@ -188,11 +192,13 @@ namespace
             ev::FileResult result;
             if (!ReadFileText(path, MaximumRuleFile, text))
             {
+                g_dataValid = false;
                 Log("%s: extender\\ability_values.json could not be read (missing access or over 512 KB)", mod.c_str());
                 continue;
             }
             if (!ev::ParseFile(text, *g_index, result, error))
             {
+                g_dataValid = false;
                 Log("%s: extender\\ability_values.json rejected: %s", mod.c_str(), error.c_str());
                 continue;
             }
@@ -200,6 +206,7 @@ namespace
                 result.abilities == 1 ? "y" : "ies", result.skipped == 0 ? "" : " (some skipped, see below)");
             for (const std::string& note : result.notes)
             {
+                g_dataValid = false;
                 if (!LogBudget()) break;
                 Log("%s: skipped %s", mod.c_str(), note.c_str());
             }
@@ -352,6 +359,8 @@ extern "C" __declspec(dllexport) BOOL WINAPI SoulashExtenderPluginLoad(const Sou
     const unsigned int status = Install(detail, sizeof(detail));
     g_startupReason.End();
     soulash_plugins::ReportStatus(extender, status, detail);
+    if (g_linked)
+        g_group.Join(extender, g_active, status == SOULASH_PLUGIN_STATUS_ACTIVE && g_dataValid, detail);
     return TRUE;
 }
 

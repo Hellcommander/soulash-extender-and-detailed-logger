@@ -1,5 +1,6 @@
 #include "manifest.hpp"
 #include "plugin_api.h"
+#include "../plugins/common/linked_gameplay.hpp"
 #include "conditions.hpp"
 #include "effects.hpp"
 #include "script_sandbox.hpp"
@@ -1868,6 +1869,7 @@ int wmain(int argc, wchar_t* argv[])
         TestGameState();
         TestTriggerRules();
         TestPendingCasts();
+        TestLinkedGameplay();
         TestVariantPaths();
         TestVariantIndex();
         TestThrowLayout();

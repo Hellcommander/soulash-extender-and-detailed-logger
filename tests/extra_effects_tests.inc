@@ -125,6 +125,21 @@ void TestExtraEffectsLayout()
     }
     {
         ExtraImage image;
+        const auto* base = image.bytes.data();
+        auto locate = [&]() {
+            return LocateExtraEffectsLayout(base, image.bytes.size(), base + ExtraImage::AmplifierLoader,
+                base + ExtraImage::UseAbility).damageStacksReturn;
+        };
+        image.Put(ExtraImage::DamageRoutine + 14, {0x44, 0x8B, 0xC6});
+        Check(locate() == base + image.damageCallEnd, "Shatterfrost: 0.10.7.1 caster register");
+        image.Put(ExtraImage::DamageRoutine + 16, {0xC7});
+        Check(!locate(), "Shatterfrost: unknown caster register refused");
+        image.Put(ExtraImage::DamageRoutine + 16, {0xC6});
+        image.Rel(image.damageCallEnd - 4, ExtraImage::Other);
+        Check(!locate(), "Shatterfrost: unrelated call refused");
+    }
+    {
+        ExtraImage image;
         image.Put(ExtraImage::CreateSummon, {0x90});   // wrong prologue
         const auto* base = image.bytes.data();
         const ExtraEffectsLayout layout = LocateExtraEffectsLayout(base, image.bytes.size(),

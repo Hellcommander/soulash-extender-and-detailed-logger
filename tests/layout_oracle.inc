@@ -219,6 +219,8 @@ int RunLayoutOracle(const wchar_t* exePath)
     sprintf_s(line, "throw layout %s%s%s", throws.verified ? "verified" : "NOT verified", throws.verified ? "" : ": ",
         throws.verified ? "" : throws.failure);
     Report("Triggers (throws.json)", throws.verified, line);
+    Report("Runic Magic", throws.worldMap && throws.removeFromTile && throws.destroyEntity,
+        throws.destroyEntity ? "rune consumption located" : throws.consumeFailure);
 
     const unsigned char* amplifierLoader = FirstFunctionReferencing("*** Loading amplifiers from mod {}.");
     soulash_plugins::ExtraEffectsLayout failedExtra;
@@ -229,6 +231,8 @@ int RunLayoutOracle(const wchar_t* exePath)
     sprintf_s(line, "parsers %s, dispatcher %s, stacks %s%s%s", extra.parsersVerified ? "verified" : "NOT verified",
         extra.dispatchVerified ? "verified" : "NOT verified", extra.stacksVerified ? "verified" : "NOT verified",
         extra.failure[0] == '\0' ? "" : "; note: ", extra.failure);
+    Report("ExtraEffects (stack casts)", extra.damageStacksReturn != nullptr, "turn damage to stacks");
+    Report("ExtraEffects (summons)", extra.createSummon && extra.magicPower, "summon creation and Magic Power");
     Report("ExtraEffects", extra.parsersVerified && extra.dispatchVerified && extra.stacksVerified, line);
 
     soulash_plugins::PassiveCollectorLayout failedPassive;

@@ -29,7 +29,7 @@
 // redirected to <mod>\extender\editor_saves\<same path>; the mod's own files
 // are never changed. Edit plain-game files with Mode=log or Enabled=0.
 #include "plugin_api.h"
-#include "../common/plugin_status.hpp"
+#include "../common/linked_gameplay.hpp"
 #include "../common/variant_index.hpp"
 
 #include <windows.h>
@@ -71,6 +71,9 @@ namespace
 
     // ---- configuration --------------------------------------------------------
     bool g_enabled = true;
+    soulash_plugins::LinkedGameplay g_group;
+    bool g_linked = false;
+    bool g_dataValid = true;
     bool g_active = false;      // Mode=active
     bool g_logFiles = true;     // one line per variant file the first time it is used
     LONG g_maxLogLines = 300;
@@ -158,6 +161,7 @@ namespace
         wchar_t mode[32];
         GetPrivateProfileStringW(L"Variants", L"Mode", L"log", mode, 32, iniPath);
         g_active = _wcsicmp(mode, L"active") == 0;
+        g_linked = _wcsicmp(mode, L"linked") == 0;
         g_logFiles = GetPrivateProfileIntW(L"Variants", L"LogFiles", 1, iniPath) != 0;
         g_maxLogLines = static_cast<LONG>(GetPrivateProfileIntW(L"Variants", L"MaxLogLines", 300, iniPath));
         if (g_maxLogLines < 0) g_maxLogLines = 0;
@@ -192,6 +196,7 @@ namespace
             if (!g_index->AddEntry(mod, rel, isDirectory, baseAttributes != INVALID_FILE_ATTRIBUTES,
                     IsDirectory(baseAttributes), reason))
             {
+                g_dataValid = false;
                 ++refused;
                 Log("%s: extender\\variants\\%s ignored: %s", Narrow(g_index->Mods()[mod].name).c_str(),
                     Narrow(rel).c_str(), Narrow(reason).c_str());
@@ -225,6 +230,7 @@ namespace
             }
             if (++mods > MaximumMods)
             {
+                g_dataValid = false;
                 Log("more than %zu mod folders; the rest are not scanned", MaximumMods);
                 break;
             }
@@ -1023,6 +1029,9 @@ extern "C" __declspec(dllexport) BOOL WINAPI SoulashExtenderPluginLoad(const Sou
         && Hook("GetFileAttributesExW").installed;
     soulash_plugins::ReportStatus(extender,
         complete ? SOULASH_PLUGIN_STATUS_ACTIVE : SOULASH_PLUGIN_STATUS_DEGRADED, detail);
+    if (g_linked)
+        g_group.Join(extender, g_active, complete && g_dataValid && Hook("FindNextFileW").installed
+            && Hook("FindClose").installed, detail);
     return TRUE;
 }
 

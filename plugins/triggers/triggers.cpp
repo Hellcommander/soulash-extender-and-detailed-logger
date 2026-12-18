@@ -45,7 +45,7 @@
 #include "plugin_api.h"
 #include "../common/ability_queue.hpp"
 #include "../common/game_state.hpp"
-#include "../common/plugin_status.hpp"
+#include "../common/linked_gameplay.hpp"
 #include "../common/trigger_layout.hpp"
 #include "../common/trigger_rules.hpp"
 #include "../common/throw_layout.hpp"
@@ -113,6 +113,9 @@ namespace
 
     // ---- configuration --------------------------------------------------------
     bool g_enabled = true;
+    soulash_plugins::LinkedGameplay g_group;
+    bool g_linked = false;
+    bool g_dataValid = true;
     bool g_active = false;          // Mode=active
     bool g_logEvents = true;
     // 0 off; 1 = turn events where a turn rule was allowed for the creature;
@@ -268,6 +271,7 @@ namespace
         wchar_t mode[32];
         GetPrivateProfileStringW(L"Triggers", L"Mode", L"log", mode, 32, iniPath);
         g_active = _wcsicmp(mode, L"active") == 0;
+        g_linked = _wcsicmp(mode, L"linked") == 0;
         g_logEvents = GetPrivateProfileIntW(L"Triggers", L"LogEvents", 1, iniPath) != 0;
         g_logTurnEvents = GetPrivateProfileIntW(L"Triggers", L"LogTurnEvents", 0, iniPath);
         g_maxLogLines = GetPrivateProfileIntW(L"Triggers", L"MaxLogLines", 400, iniPath);
@@ -358,7 +362,7 @@ namespace
             {
                 continue;
             }
-            if (g_mods->size() >= MaximumMods) break;
+            if (g_mods->size() >= MaximumMods) { g_dataValid = false; break; }
             const std::wstring mod = entry.cFileName;
             const std::string name = Narrow(mod);
             rules::ModRules data;
@@ -370,10 +374,12 @@ namespace
             {
                 if (!ReadFileText(conditionsPath, MaximumConditionsFile, text))
                 {
+                    g_dataValid = false;
                     Log("%s: conditions.json unreadable or over 64 KiB; skipped", name.c_str());
                 }
                 else if (!data.conditions.Load(text, error))
                 {
+                    g_dataValid = false;
                     Log("%s: conditions.json rejected: %s", name.c_str(), error.c_str());
                 }
                 else
@@ -387,10 +393,12 @@ namespace
             {
                 if (!ReadFileText(effectsPath, MaximumEffectsFile, text))
                 {
+                    g_dataValid = false;
                     Log("%s: effects.json unreadable or over 256 KiB; skipped", name.c_str());
                 }
                 else if (!data.effects.Load(text, error))
                 {
+                    g_dataValid = false;
                     Log("%s: effects.json rejected: %s", name.c_str(), error.c_str());
                 }
                 else
@@ -406,10 +414,12 @@ namespace
                 throws.mod = name;
                 if (!ReadFileText(throwsPath, MaximumThrowsFile, text))
                 {
+                    g_dataValid = false;
                     Log("%s: throws.json unreadable or over 256 KiB; skipped", name.c_str());
                 }
                 else if (!throws.rules.Load(text, error))
                 {
+                    g_dataValid = false;
                     Log("%s: throws.json rejected: %s", name.c_str(), error.c_str());
                 }
                 else
@@ -685,7 +695,7 @@ namespace
 
     bool EventTargetTile(rules::EventKind kind, std::uint32_t holder, std::uint32_t target,
         soulash_plugins::TilePoint* at);
-    void FireCastAt(const void* context, std::uint32_t holder, const std::string& abilityId, const std::string& rule,
+    bool FireCastAt(const void* context, std::uint32_t holder, const std::string& abilityId, const std::string& rule,
         const soulash_plugins::TilePoint& at);
 
     void HandleEvent(const void* context, rules::EventKind kind, std::uint32_t holder, std::uint32_t target,
@@ -1191,7 +1201,7 @@ namespace
         }
     }
 
-    void FireCastAt(const void* context, std::uint32_t holder, const std::string& abilityId, const std::string& rule,
+    bool FireCastAt(const void* context, std::uint32_t holder, const std::string& abilityId, const std::string& rule,
         const soulash_plugins::TilePoint& at)
     {
         char where[64];
@@ -1199,14 +1209,14 @@ namespace
         if (!g_active)
         {
             FireCast(context, holder, 0, abilityId, rule, where);
-            return;
+            return true;
         }
         if (!g_queueUsable || !g_aimHooked)
         {
             Log("rule %s: '%s' not cast: %s", rule.c_str(), abilityId.c_str(),
                 g_queueUsable ? "the queued-ability consumer is not hooked, so the cast could not be aimed at the tile"
                               : "queue not usable on this build");
-            return;
+            return false;
         }
         const ULONGLONG now = GetTickCount64();
         Aim* slot = nullptr;
@@ -1222,12 +1232,12 @@ namespace
         {
             Log("rule %s: '%s' not cast: %zu tile casts are already waiting to be aimed", rule.c_str(), abilityId.c_str(),
                 MaximumAims);
-            return;
+            return false;
         }
         void* pushed = nullptr;
         if (!QueueAbility(context, holder, abilityId, rule.c_str(), &pushed) || pushed == nullptr)
         {
-            return;
+            return false;
         }
         slot->ability = pushed;
         slot->holder = holder;
@@ -1235,6 +1245,7 @@ namespace
         slot->expires = now + AimLifetimeMs;
         strncpy_s(slot->abilityId, abilityId.c_str(), _TRUNCATE);
         Log("rule %s: queued '%s' on entity %u%s", rule.c_str(), abilityId.c_str(), holder, where);
+        return true;
     }
 
     bool GuardedEntityTile(std::uint32_t entity, soulash_plugins::TilePoint* at)
@@ -1345,11 +1356,17 @@ namespace
         Log("throw event: entity %u threw '%s' (entity %u) to %d,%d,%d; rule %s: %zu cast(s) at the landing tile%s",
             capture.thrower, itemId, capture.action.item, at.x, at.y, at.z, name.c_str(), casts,
             rule->consume ? ", then the item is used up" : "");
+        if (g_active && rule->consume && g_consumesWaiting >= MaximumConsumes)
+        {
+            Log("rule %s: consumption queue full, keeping rune and skipping casts", name.c_str());
+            return;
+        }
+        bool queued = false;
         for (std::size_t index = 0; index < casts; ++index)
         {
-            FireCastAt(context, capture.thrower, rule->casts[index], name, at);
+            if (FireCastAt(context, capture.thrower, rule->casts[index], name, at)) queued = true;
         }
-        if (rule->consume)
+        if (rule->consume && queued)
         {
             ScheduleConsume(capture.action.item, itemId, at, name);
         }
@@ -1896,6 +1913,12 @@ extern "C" __declspec(dllexport) BOOL WINAPI SoulashExtenderPluginLoad(const Sou
         active ? (g_layout.failure[0] == '\0' ? SOULASH_PLUGIN_STATUS_ACTIVE : SOULASH_PLUGIN_STATUS_DEGRADED)
                : SOULASH_PLUGIN_STATUS_INACTIVE,
         active ? detail : g_startupReason.Last());
+    bool hooksReady = active && g_aimHooked && g_layout.failure[0] == 0;
+    for (bool installed : g_hookInstalled) hooksReady = hooksReady && installed;
+    if (g_throwRuleCount)
+        hooksReady = hooksReady && g_throwHooked && g_destroyEntity && g_removeFromTile && g_worldMap;
+    if (g_linked && active)
+        g_group.Join(extender, g_active, hooksReady && g_dataValid && (g_ruleCount || g_throwRuleCount), detail);
     return TRUE;
 }
 
