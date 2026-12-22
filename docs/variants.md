@@ -122,6 +122,11 @@ without variants are not affected at all. The first such write logs a hint:
 Variants: the game is writing into <mod>, which has extender versions loaded (the mod editor?). Its writes go to <mod>\extender\editor_saves\ ...
 ```
 
+An update or append open starts with the visible file contents when no editor
+copy exists. This preserves input for readers that request a writable stream,
+such as translation loading. An existing editor copy keeps its contents.
+Ordinary read-only opens still use the base or variant file.
+
 To edit the **plain-game** version in the editor: `Mode=log` (or `Enabled=0`),
 restart, edit, save. To edit the **extender** version: edit the files in
 `variants\` by hand, or take what the editor left in `editor_saves\` and copy

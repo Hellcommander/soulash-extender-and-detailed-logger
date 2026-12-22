@@ -89,6 +89,12 @@ namespace
     bool g_linked = false;
     bool g_dataValid = true;
     bool g_active = false;
+    const void* g_cleanseStorageVtable = nullptr;
+    const void* g_cleanseComponentVtable = nullptr;
+    const void* g_transformedStorageVtable = nullptr;
+    const void* g_transformedComponentVtable = nullptr;
+    bool g_cleanseFault = false;
+    bool g_transformedFault = false;
     bool g_aliases = true;
     unsigned int g_maxLogLines = 200;
 
@@ -112,6 +118,13 @@ namespace
     // engine must not apply (stacker_target "self").
     thread_local const std::vector<std::string>* t_suppress = nullptr;
     thread_local const SummonCast* t_summon = nullptr;
+    struct TimedCleanseCast
+    {
+        void* context;
+        unsigned int caster;
+        const xe::Chances& chances;
+    };
+    thread_local const TimedCleanseCast* t_timedCleanse = nullptr;
     CreateSummonFn g_createSummonOriginal = nullptr;
     MagicPowerFn g_magicPower = nullptr;
     volatile bool g_summonsDisabled = false;
@@ -672,6 +685,96 @@ namespace
     }
 
     // ---- stacks -------------------------------------------------------------------
+    const unsigned char* FindEffects(void* context, unsigned int entity)
+    {
+        const auto* storage = gs::RegistryStorage(context, gs::TypeEffects);
+        if (!storage || gs::Read<const void*>(storage, 0) != g_cleanseStorageVtable) return nullptr;
+        return gs::FindComponent({storage, gs::EffectsSize, g_cleanseComponentVtable}, entity);
+    }
+
+    // The verified expiry systems remove these normally on their next update.
+    // The game clock starts at zero; -1 is reserved for indefinite timed effects.
+    constexpr float ForcedExpiry = -2.0f;
+
+    int ExpireTimedEffects(void* context, unsigned int target, const std::vector<std::string>& abilities)
+    {
+        __try
+        {
+            const auto* effects = FindEffects(context, target);
+            if (!effects) return 0;
+            const auto begin = gs::Read<std::uintptr_t>(effects, 0x08);
+            const auto end = gs::Read<std::uintptr_t>(effects, 0x10);
+            constexpr std::size_t stride = 0x1A0;
+            constexpr std::size_t expiryOffset = 0x198;
+            if (!begin || end < begin || (end - begin) % stride != 0 || (end - begin) / stride > 4096)
+                return 0;
+            int expired = 0;
+            for (auto address = begin; address < end; address += stride)
+            {
+                auto* row = reinterpret_cast<unsigned char*>(address);
+                char id[160];
+                if (!soulash_plugins::ReadMsvcString(row, id, sizeof(id))
+                    || gs::Read<float>(row, expiryOffset) == ForcedExpiry
+                    || std::find(abilities.begin(), abilities.end(), id) == abilities.end()) continue;
+                if (g_active) std::memcpy(row + expiryOffset, &ForcedExpiry, sizeof(ForcedExpiry));
+                ++expired;
+            }
+            return expired;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            g_cleanseFault = true;
+            return 0;
+        }
+    }
+
+    bool ExpireTransformation(void* context, unsigned int caster)
+    {
+        __try
+        {
+            const auto* storage = gs::RegistryStorage(context, 72);
+            if (!storage || gs::Read<const void*>(storage, 0) != g_transformedStorageVtable) return false;
+            const auto* transformed = gs::FindComponent({storage, 0x128, g_transformedComponentVtable}, caster);
+            if (!transformed) return false;
+            if (g_active)
+                std::memcpy(const_cast<unsigned char*>(transformed) + 0x120, &ForcedExpiry, sizeof(ForcedExpiry));
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            g_transformedFault = true;
+            return false;
+        }
+    }
+
+    int ClearSelfStacker(void* context, unsigned int caster, const std::string& id)
+    {
+        __try
+        {
+            const auto* effects = FindEffects(context, caster);
+            if (!effects) return 0;
+            const auto* count = gs::FindStringTreeNode(effects + gs::EffectsStacksMapOffset, id);
+            const auto* expiry = gs::FindStringTreeNode(effects + gs::EffectsStackExpiryMapOffset, id);
+            if (!count || !expiry) return 0;
+            const int old = gs::Read<int>(count, gs::MapNodeValue);
+            if (g_active && old > 0)
+            {
+                // Keep the engine's existing tree nodes. A later application
+                // starts from zero and assigns its own new expiry.
+                const int zero = 0;
+                const float expired = -1.0f;
+                std::memcpy(const_cast<unsigned char*>(count) + gs::MapNodeValue, &zero, sizeof(zero));
+                std::memcpy(const_cast<unsigned char*>(expiry) + gs::MapNodeValue, &expired, sizeof(expired));
+            }
+            return old;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            g_cleanseFault = true;
+            return 0;
+        }
+    }
+
     bool GuardedApplyStacks(void* context, const std::string& stacker, unsigned int caster, unsigned int target, int count)
     {
         __try
@@ -782,7 +885,7 @@ namespace
             return;
         }
         const std::vector<std::string>* suppress = t_suppress;
-        if (suppress != nullptr && _ReturnAddress() == g_layout.stackerApplyReturn && !g_stacksDisabled)
+        if (suppress != nullptr && from == g_layout.stackerApplyReturn && !g_stacksDisabled)
         {
             char name[160];
             if (GuardedStackerName(stacker, name, sizeof(name)))
@@ -802,6 +905,17 @@ namespace
             }
         }
         g_applyStacksOriginal(context, stacker, caster, target, extraDuration, count);
+        const TimedCleanseCast* cleanse = t_timedCleanse;
+        if (!cleanse || from != g_layout.stackerApplyReturn || count <= 0 || g_cleanseFault
+            || context != cleanse->context || caster != cleanse->caster) return;
+        char name[160];
+        if (!GuardedStackerName(stacker, name, sizeof(name)) || cleanse->chances.timedCleanseStacker != name) return;
+        const int expired = ExpireTimedEffects(context, target, cleanse->chances.clearTimedAbilities);
+        if (g_cleanseFault)
+            Log("timed effect cleanse memory fault; cleanses disabled for this session");
+        else if (expired > 0 && LogBudget())
+            Log("entity %u received '%s': %s %d timed effects", target, name,
+                g_active ? "marked for expiry" : "would expire", expired);
     }
 
     // ---- summons that scale with the summoner's Magic Power -------------------------
@@ -892,11 +1006,44 @@ namespace
             summon.ratio = chances.summonRatio;
             t_summon = &summon;
         }
-        const std::uint64_t result = g_dispatchOriginal(context, caster, ability, fourth, a5, a6, a7, a8);
+        const TimedCleanseCast cleanse{context, caster, chances};
+        const TimedCleanseCast* previousCleanse = t_timedCleanse;
+        t_timedCleanse = !chances.clearTimedAbilities.empty() && g_cleanseStorageVtable ? &cleanse : nullptr;
+        std::uint64_t result = g_dispatchOriginal(context, caster, ability, fourth, a5, a6, a7, a8);
+        t_timedCleanse = previousCleanse;
         t_suppress = previous;
         t_summon = previousSummon;
+        bool reverting = false;
+        if (chances.endSelfTransformation && g_transformedStorageVtable && !g_transformedFault)
+        {
+            reverting = ExpireTransformation(context, caster);
+            if (g_transformedFault)
+                Log("transformation expiry memory fault; early reversion disabled for this session");
+            if (reverting && LogBudget())
+                Log("entity %u cast '%s': %s transformation on the next engine update", caster, info.ability,
+                    g_active ? "ends" : "would end");
+            // Reversion can be this ability's only effect. A successful linked action counts as a cast.
+            if (reverting && g_active && static_cast<std::uint8_t>(result) == 0) result |= 1;
+        }
         // UseAbility treats false as a failed cast (it resets the cast and skips the on-cast triggers).
-        if (static_cast<std::uint8_t>(result) == 0) return result;
+        const bool castSucceeded = static_cast<std::uint8_t>(result) != 0;
+        if ((castSucceeded || reverting) && (!chances.endSelfTransformation || reverting)
+            && g_cleanseStorageVtable && !g_cleanseFault)
+        {
+            for (const std::string& id : chances.clearSelfStackers)
+            {
+                const int removed = ClearSelfStacker(context, caster, id);
+                if (g_cleanseFault)
+                {
+                    Log("stacker cleanse memory fault; cleanses disabled for this session");
+                    break;
+                }
+                if (removed > 0 && LogBudget())
+                    Log("entity %u cast '%s': %s %d stacks of %s", caster, info.ability,
+                        g_active ? "cleared" : "would clear", removed, id.c_str());
+            }
+        }
+        if (!castSucceeded) return result;
         if (g_stackable && !g_stacksDisabled)
         {
             for (const xe::Stack& stack : chances.stacks)
@@ -1026,6 +1173,25 @@ namespace
         const char* chanceState = "not needed (no repeat_chance / apply_chance / stackers / triggers)";
         if (!g_index->Empty())
         {
+            if (_stricmp(g_extender->gameExecutableSha256,
+                    "a9829bf8424a3b2fb47bcfb6c2845a48f55017b06ea255b4ad4838ce75ee28d6") == 0)
+            {
+                void* storage = nullptr;
+                void* component = nullptr;
+                if (g_extender->findRttiVtable(g_extender->pluginHandle, ".?AV?$ECStorage@UEffects@@@ASEngine@@", &storage)
+                    && g_extender->findRttiVtable(g_extender->pluginHandle, ".?AUEffects@@", &component))
+                {
+                    g_cleanseStorageVtable = storage;
+                    g_cleanseComponentVtable = component;
+                }
+                if (g_index->EndsTransformations()
+                    && g_extender->findRttiVtable(g_extender->pluginHandle, ".?AV?$ECStorage@UTransformed@@@ASEngine@@", &storage)
+                    && g_extender->findRttiVtable(g_extender->pluginHandle, ".?AUTransformed@@", &component))
+                {
+                    g_transformedStorageVtable = storage;
+                    g_transformedComponentVtable = component;
+                }
+            }
             const soulash_plugins::TriggerLayout trigger = GuardedTriggerLocate(useAbility,
                 FirstFunctionReferencing("EntityAttack: Attacked entity {}"), FirstFunctionReferencing("Queued Ability"));
             void* vtable = nullptr;
@@ -1044,13 +1210,26 @@ namespace
                 g_applyStacksOriginal = reinterpret_cast<ApplyStacksFn>(const_cast<unsigned char*>(g_layout.applyStacks));
             const bool wantStackCasts = g_index->StackCastRules() > 0 && g_stackable && g_castable
                 && g_layout.damageStacksReturn != nullptr;
-            if ((g_index->Suppresses() || wantStackCasts) && g_stackable)
+            const bool wantTimedCleanse = g_index->ClearsTimedOnStacks();
+            bool stacksHooked = false;
+            if ((g_index->Suppresses() || wantStackCasts || wantTimedCleanse) && g_stackable)
             {
-                if (Detour(g_layout.applyStacks, reinterpret_cast<void*>(&ApplyStacksDetour), g_applyStacksOriginal,
-                        "apply-stacks primitive"))
+                stacksHooked = Detour(g_layout.applyStacks, reinterpret_cast<void*>(&ApplyStacksDetour), g_applyStacksOriginal,
+                    "apply-stacks primitive");
+                if (stacksHooked)
                     g_stackCastsHooked = wantStackCasts;
                 else
                     g_stackable = false;
+            }
+            if (wantTimedCleanse && (!stacksHooked || !g_layout.stackerApplyReturn || !g_cleanseStorageVtable))
+            {
+                g_dataValid = false;
+                Log("clear_timed_on_stacker: unavailable on this game build");
+            }
+            if (g_index->EndsTransformations() && (!g_transformedStorageVtable || !g_cleanseStorageVtable))
+            {
+                g_dataValid = false;
+                Log("end_self_transformation: unavailable on this game build");
             }
             if (g_index->StackCastRules() > 0)
             {

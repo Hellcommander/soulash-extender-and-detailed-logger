@@ -168,7 +168,19 @@ namespace soulash_plugins::variants
     // _wfsopen / _fsopen mode strings: any of w, a, + creates or changes the file.
     inline bool FopenWrites(std::wstring_view mode)
     {
-        return mode.find_first_of(L"wa+") != std::wstring_view::npos;
+        const auto flags = mode.substr(0, mode.find(L','));
+        return flags.find_first_of(L"wa+") != std::wstring_view::npos;
+    }
+
+    // Update and append modes expect the old contents to be present on open.
+    inline bool FopenPreservesContents(std::wstring_view mode)
+    {
+        return !mode.empty() && (mode.front() == L'a' || (mode.front() == L'r' && FopenWrites(mode)));
+    }
+
+    inline bool CreateFilePreservesContents(DWORD disposition)
+    {
+        return disposition == OPEN_EXISTING || disposition == OPEN_ALWAYS;
     }
 
     // CreateFile2: any write / delete / security access, or a disposition that

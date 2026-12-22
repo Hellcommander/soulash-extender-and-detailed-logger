@@ -100,6 +100,10 @@ namespace soulash_plugins::extra_effects
         std::vector<Apply> applies;
         std::vector<Stack> stacks;
         std::vector<std::string> suppress;   // own stacker ids the engine must not put on the targets
+        std::vector<std::string> clearSelfStackers;
+        std::string timedCleanseStacker;
+        std::vector<std::string> clearTimedAbilities;
+        bool endSelfTransformation = false;
         // Summons this ability creates get floor(caster's Magic Power * summonRatio)
         // stacks of summonStacker (ability files only).
         std::string summonStacker;
@@ -107,7 +111,9 @@ namespace soulash_plugins::extra_effects
 
         bool Empty() const
         {
-            return repeat <= 0.0 && applies.empty() && stacks.empty() && suppress.empty() && summonStacker.empty();
+            return repeat <= 0.0 && applies.empty() && stacks.empty() && suppress.empty()
+                && clearSelfStackers.empty() && clearTimedAbilities.empty()
+                && !endSelfTransformation && summonStacker.empty();
         }
         bool CastsSomething() const { return repeat > 0.0 || !applies.empty(); }
     };
@@ -299,6 +305,44 @@ namespace soulash_plugins::extra_effects
         out.id = id->text;
         const Json* effects = root.Find("effects");
         if (effects == nullptr || effects->type != Json::Type::Object) return true;
+        const Json* abilityTarget = root.Find("target");
+        const bool self = abilityTarget && abilityTarget->type == Json::Type::String && abilityTarget->text == "self";
+        const auto validIds = [](const Json* list)
+        {
+            if (!list || list->type != Json::Type::Array || list->items.empty()
+                || list->items.size() > MaximumListEntries) return false;
+            for (const Json& item : list->items)
+                if (item.type != Json::Type::String || item.text.empty() || item.text.size() > 128) return false;
+            return true;
+        };
+        if (const Json* clear = effects->Find("clear_self_stackers"))
+        {
+            if (!self || !validIds(clear))
+                out.notes.push_back(out.id + ": clear_self_stackers requires a self ability and 1..16 stacker ids");
+            else
+                for (const Json& item : clear->items) out.chances.clearSelfStackers.push_back(item.text);
+        }
+        if (const Json* clear = effects->Find("clear_timed_on_stacker"))
+        {
+            const Json* keys = root.Find("effects_keys");
+            const Json* stacker = keys ? keys->Find("stacker") : nullptr;
+            const Json* count = effects->Find("stacker_count");
+            if (!stacker || stacker->type != Json::Type::String || stacker->text.empty() || stacker->text.size() > 128
+                || !count || count->type != Json::Type::Number || count->number < 1 || !validIds(clear))
+                out.notes.push_back(out.id + ": clear_timed_on_stacker requires a native stacker and 1..16 timed ability ids");
+            else
+            {
+                out.chances.timedCleanseStacker = stacker->text;
+                for (const Json& item : clear->items) out.chances.clearTimedAbilities.push_back(item.text);
+            }
+        }
+        if (const Json* end = effects->Find("end_self_transformation"))
+        {
+            if (!self || end->type != Json::Type::Bool || !end->boolean)
+                out.notes.push_back(out.id + ": end_self_transformation requires true on a self ability");
+            else
+                out.chances.endSelfTransformation = true;
+        }
         if (const Json* repeat = effects->Find("repeat_chance"))
         {
             if (repeat->type == Json::Type::Number && repeat->number > 0.0)
@@ -534,7 +578,8 @@ namespace soulash_plugins::extra_effects
     inline bool MentionsExtraKeys(const std::string& text)
     {
         for (const char* key : {"_chance\"", "\"stacker_target\"", "\"stackers\"", "\"triggers\"", "\"trigger_ability\"",
-                 "\"summon_magic_stacker\""})
+                 "\"summon_magic_stacker\"", "\"clear_self_stackers\"", "\"clear_timed_on_stacker\"",
+                 "\"end_self_transformation\""})
         {
             if (text.find(key) != std::string::npos) return true;
         }
@@ -625,6 +670,18 @@ namespace soulash_plugins::extra_effects
         }
         std::size_t Abilities() const { return m_abilities.size(); }
         std::size_t Amplifiers() const { return m_amplifiers.size(); }
+        bool ClearsTimedOnStacks() const
+        {
+            for (const auto& entry : m_abilities)
+                if (!entry.second.clearTimedAbilities.empty()) return true;
+            return false;
+        }
+        bool EndsTransformations() const
+        {
+            for (const auto& entry : m_abilities)
+                if (entry.second.endSelfTransformation) return true;
+            return false;
+        }
 
     private:
         using Map = std::unordered_map<std::string, Chances>;
@@ -645,6 +702,14 @@ namespace soulash_plugins::extra_effects
             total.repeat += found->second.repeat;
             total.applies.insert(total.applies.end(), found->second.applies.begin(), found->second.applies.end());
             total.stacks.insert(total.stacks.end(), found->second.stacks.begin(), found->second.stacks.end());
+            total.clearSelfStackers.insert(total.clearSelfStackers.end(),
+                found->second.clearSelfStackers.begin(), found->second.clearSelfStackers.end());
+            if (!found->second.clearTimedAbilities.empty())
+            {
+                total.timedCleanseStacker = found->second.timedCleanseStacker;
+                total.clearTimedAbilities = found->second.clearTimedAbilities;
+            }
+            total.endSelfTransformation |= found->second.endSelfTransformation;
             total.suppress.insert(total.suppress.end(), found->second.suppress.begin(), found->second.suppress.end());
             if (!found->second.summonStacker.empty())
             {

@@ -193,6 +193,7 @@ against the game's own lists in `core_2/messages.json`.
 | `in_combat` | boolean | the holder is in combat | none |
 | `in_settlement` | boolean | the holder is inside a settlement | none |
 | `companions` | `{min?, max?}` | the number of companions is within the range | none |
+| `passive_enabled` | passive id (string) | the holder has not turned that passive off on the Skills screen (right mouse button / gamepad Y, Soulash 2 0.10.7+). It does not ask whether the holder has the passive: pair it with the `skill_level` that unlocks it. Add it to every rule that stands in for a passive, so turning the passive off stops the rule too. | none |
 
 `equipped` takes one object with a `slot` (an `eq_slot` id such as
 `right_hand`, `amulet`, `ring1`) and exactly one of: `empty` (boolean), `item`

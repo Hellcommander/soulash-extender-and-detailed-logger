@@ -251,9 +251,17 @@ def _check_leaf(name, args, where, report):
     if name == "aura":
         return _check_object(args, where, report, ("ability",)) and _check_id(args["ability"], where, report, "ability")
     if name == "cast":
-        if not _check_object(args, where, report, ("spell",), ("chance", "delay", "when")):
+        if not _check_object(args, where, report, ("spell",), ("chance", "delay", "when", "scatter", "count")):
             return False
         ok = _check_id(args["spell"], where, report, "spell")
+        if "scatter" in args and (not isinstance(args["scatter"], int) or isinstance(args["scatter"], bool)
+                                  or not 1 <= args["scatter"] <= 8):
+            report.error(where, "scatter must be an integer 1..8 (tiles around the storm centre)")
+            ok = False
+        if "count" in args and (not isinstance(args["count"], int) or isinstance(args["count"], bool)
+                                or not 1 <= args["count"] <= 16):
+            report.error(where, "count must be an integer 1..16")
+            ok = False
         if "chance" in args and (not is_number(args["chance"]) or not 0 < args["chance"] <= 1):
             report.error(where, "chance must be above 0 and at most 1")
             ok = False

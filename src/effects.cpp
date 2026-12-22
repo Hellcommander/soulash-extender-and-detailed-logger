@@ -388,6 +388,20 @@ namespace soulash::effects
                                 return Fail(where + ".cast", "delay must be an integer 1..1000");
                             }
                         }
+                        else if (key == "scatter")
+                        {
+                            if (!IsInteger(member) || member.number < 1 || member.number > 8)
+                            {
+                                return Fail(where + ".cast", "scatter must be an integer 1..8 (tiles)");
+                            }
+                        }
+                        else if (key == "count")
+                        {
+                            if (!IsInteger(member) || member.number < 1 || member.number > 16)
+                            {
+                                return Fail(where + ".cast", "count must be an integer 1..16");
+                            }
+                        }
                         else if (key != "when")
                         {
                             return Fail(where + ".cast", "unknown key '" + key + "'");
@@ -570,7 +584,14 @@ namespace soulash::effects
                     {
                         if (evaluator)
                         {
-                            out.casts.push_back({set.CastTarget(node.arguments.Find("spell")->text), delay});
+                            const auto* scatter = node.arguments.Find("scatter");
+                            const auto* count = node.arguments.Find("count");
+                            const int copies = count != nullptr ? static_cast<int>(count->number) : 1;
+                            for (int copy = 0; copy < copies; ++copy)
+                            {
+                                out.casts.push_back({set.CastTarget(node.arguments.Find("spell")->text), delay,
+                                    scatter != nullptr ? static_cast<int>(scatter->number) : 0});
+                            }
                         }
                     }
                     else if (kEvaluatorLeaves.count(node.leaf) != 0)

@@ -17,6 +17,7 @@
 // the session and the game keeps its own value.
 #include "plugin_api.h"
 #include "../common/ability_bar_layout.hpp"
+#include "../common/game_state.hpp"
 #include "../common/magic_scaling_layout.hpp"
 #include "../common/magic_scaling_rules.hpp"
 #include "../common/plugin_status.hpp"
@@ -24,17 +25,23 @@
 #include <windows.h>
 #include <intrin.h>
 
+#include <climits>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #pragma intrinsic(_ReturnAddress)
+
+extern "C" void KnockbackCollisionBridge();
+extern "C" { const unsigned char* g_collisionContinuation = nullptr; }
 
 namespace
 {
     namespace ms = soulash_plugins::magic_scaling;
+    namespace gs = soulash_plugins::game_state;
 
     constexpr std::size_t MaximumAbilityFile = 256 * 1024;
     constexpr std::size_t MaximumAbilityFiles = 20000;
@@ -54,6 +61,31 @@ namespace
 
     // ---- state ----------------------------------------------------------------
     ms::Index* g_index = nullptr;   // heap: never destroyed at process exit
+    std::vector<ms::CollisionRule>* g_collisionRules = nullptr;
+    std::vector<ms::SummonPowerRule>* g_summonPowerRules = nullptr;
+    StatFn g_magicPowerOriginal = nullptr;
+    volatile LONG g_summonPowerFault = 0;
+    struct SummonStorage
+    {
+        unsigned int index;
+        std::size_t stride;
+        const char* storageRtti;
+        const char* componentRtti;
+        void* storageVtable = nullptr;
+        void* componentVtable = nullptr;
+    };
+    SummonStorage g_summonStorage[] = {
+        {63, gs::SkillsSize0107, ".?AV?$ECStorage@USkills@@@ASEngine@@", ".?AUSkills@@"},
+        {68, gs::TagsSize, ".?AV?$ECStorage@UTags@@@ASEngine@@", ".?AUTags@@"},
+        {67, 8, ".?AV?$ECStorage@USummon@@@ASEngine@@", ".?AUSummon@@"},
+        {44, gs::NameSize, ".?AV?$ECStorage@UName@@@ASEngine@@", ".?AUName@@"},
+        {28, gs::HealthSize, ".?AV?$ECStorage@UHealth@@@ASEngine@@", ".?AUHealth@@"},
+        {69, 0x10, ".?AV?$ECStorage@UTemporary@@@ASEngine@@", ".?AUTemporary@@"},
+    };
+    const void* g_effectsStorageVtable = nullptr;
+    const void* g_effectsComponentVtable = nullptr;
+    const void* (*g_clock)() = nullptr;
+    volatile LONG g_collisionReadFault = 0;
     unsigned int g_files = 0;
     unsigned int g_rejected = 0;
     soulash_plugins::MagicScalingLayout g_layout;
@@ -239,6 +271,8 @@ namespace
     void LoadAbilities()
     {
         g_index = new ms::Index();
+        g_collisionRules = new std::vector<ms::CollisionRule>();
+        g_summonPowerRules = new std::vector<ms::SummonPowerRule>();
         const bool variants = VariantsActive();
         Log("extender variants %s", variants
             ? "are loaded by the game (Variants Mode=active): their abilities are read after the base files"
@@ -260,6 +294,29 @@ namespace
             // Base files first, then the extender variants (Variants plugin), which win.
             LoadFolder(mod + L"abilities\\", name, 0);
             if (variants) LoadFolder(mod + L"extender\\variants\\abilities\\", name, 0);
+            std::string text;
+            if (ReadFileText(mod + L"extender\\knockback_collision.json", 4096, text))
+            {
+                ms::CollisionRule rule;
+                std::string error;
+                if (!ms::ParseCollisionRule(text, rule, error))
+                    Log("%s: invalid knockback_collision.json (%s)", name.c_str(), error.c_str());
+                else if (g_collisionRules->size() < 32)
+                    g_collisionRules->push_back(std::move(rule));
+                else
+                    Log("%s: collision rule limit reached", name.c_str());
+            }
+            if (ReadFileText(mod + L"extender\\summon_magic_power.json", 32768, text))
+            {
+                std::vector<ms::SummonPowerRule> rules;
+                std::string error;
+                if (!ms::ParseSummonPowerRules(text, rules, error))
+                    Log("%s: invalid summon_magic_power.json (%s)", name.c_str(), error.c_str());
+                else if (g_summonPowerRules->size() + rules.size() > 128)
+                    Log("%s: summon Magic Power rule limit reached", name.c_str());
+                else
+                    for (auto& rule : rules) g_summonPowerRules->push_back(std::move(rule));
+            }
         } while (FindNextFileW(find, &entry) != FALSE);
         FindClose(find);
         Log("mods folder %S (%s): %u ability file(s) read, %u not abilities; %zu with bleed_magic, %zu with knockback_magic",
@@ -402,6 +459,163 @@ namespace
         return true;
     }
 
+    double ReadCollisionBonus(const void* context, unsigned int target)
+    {
+        const auto* storage = gs::RegistryStorage(context, gs::TypeEffects);
+        if (!storage || gs::Read<const void*>(storage, 0) != g_effectsStorageVtable) return 0.0;
+        const gs::GameClock clock = gs::ReadClock(g_clock());
+        if (!clock.has) return 0.0;
+        const gs::StorageRef effects{storage, gs::EffectsSize, g_effectsComponentVtable};
+        std::map<std::string, double> stacks;
+        if (!gs::ReadStackers(effects, target, clock, stacks)) return 0.0;
+        double bonus = 0.0;
+        for (const auto& rule : *g_collisionRules)
+        {
+            const auto it = stacks.find(rule.stacker);
+            if (it != stacks.end()) bonus += ms::CollisionBonus(rule, it->second);
+        }
+        return bonus;
+    }
+
+    double GuardedCollisionBonus(const void* context, unsigned int target)
+    {
+        __try { return ReadCollisionBonus(context, target); }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            InterlockedExchange(&g_collisionReadFault, 1);
+            return 0.0;
+        }
+    }
+
+    bool InstallCollision()
+    {
+        // Pin this in-function bridge to the exact 0.10.7.1 image. The bytes
+        // prove the register assignments and the Health getter setup we replay.
+        constexpr char build[] = "a9829bf8424a3b2fb47bcfb6c2845a48f55017b06ea255b4ad4838ce75ee28d6";
+        if (_stricmp(g_extender->gameExecutableSha256, build) != 0 || !g_layout.knockbackRoutine
+            || Rva(g_layout.knockbackRoutine) != 0x34FB70) return false;
+        static constexpr unsigned char code[] = {
+            0xF3, 0x41, 0x0F, 0x59, 0xF9,       // mulss xmm7, xmm9
+            0x49, 0x8B, 0x8E, 0, 1, 0, 0,     // mov rcx, [r14+100h]
+            0x41, 0x8B, 0xD4,                  // mov edx, r12d
+            0x48, 0x8B, 0x89, 0xE0, 0, 0, 0,  // mov rcx, [rcx+0E0h]
+            0xE8, 0x69, 0x85, 0xCD, 0xFF,      // call Health getter
+            0x48, 0x8B, 0xD8, 0xF3, 0x0F, 0x10, 0x48, 8, 0xF3, 0x0F, 0x5C, 0xCF
+        };
+        const auto* base = static_cast<const unsigned char*>(g_extender->gameBase);
+        if (std::memcmp(base + 0x35017C, code, sizeof(code)) != 0) return false;
+        void* storage = nullptr;
+        void* component = nullptr;
+        if (!g_extender->findRttiVtable(g_extender->pluginHandle,
+                ".?AV?$ECStorage@UEffects@@@ASEngine@@", &storage) || !storage
+            || !g_extender->findRttiVtable(g_extender->pluginHandle, ".?AUEffects@@", &component) || !component)
+            return false;
+        g_effectsStorageVtable = storage;
+        g_effectsComponentVtable = component;
+        g_clock = reinterpret_cast<const void* (*)()>(base + 0x20990);
+        auto* site = const_cast<unsigned char*>(base + 0x350181);
+        unsigned char patch[17] = {0xFF, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x90, 0x90, 0x90};
+        const auto bridge = &KnockbackCollisionBridge;
+        std::memcpy(patch + 6, &bridge, sizeof(bridge));
+        g_collisionContinuation = site + sizeof(patch);
+        return g_extender->patchMemory(g_extender->pluginHandle, site, patch, sizeof(patch)) != FALSE;
+    }
+
+    gs::StorageRef SummonStorageRef(const void* context, const SummonStorage& spec)
+    {
+        const auto* storage = gs::RegistryStorage(context, spec.index);
+        if (!storage || gs::Read<const void*>(storage, 0) != spec.storageVtable) return {};
+        return {storage, spec.stride, spec.componentVtable};
+    }
+
+    int ReadSummonPower(const void* context, unsigned int holder)
+    {
+        const auto skills = SummonStorageRef(context, g_summonStorage[0]);
+        const auto* skill = gs::FindComponent(skills, holder);
+        if (!skill) return 0;
+        std::set<std::string> tags;
+        if (!gs::ReadTags(SummonStorageRef(context, g_summonStorage[1]), holder, tags)) return 0;
+        // Native collector searches Skills+0x38 for the earned passive id.
+        // Skills+0x78 is the disabled-passive set on this build.
+        std::unordered_map<std::string, int> rates;
+        std::set<std::string> seen;
+        for (const auto& rule : *g_summonPowerRules)
+        {
+            bool tagMatch = false;
+            for (const auto& tag : rule.holderTags)
+                if (tags.count(gs::TagName(tag.c_str())) != 0) { tagMatch = true; break; }
+            if (!tagMatch || !gs::FindStringTreeNode(skill + 0x38, rule.passive)
+                || gs::FindStringTreeNode(skill + gs::SkillsDisabledPassivesOffset, rule.passive)
+                || !seen.insert(rule.passive).second) continue;
+            for (const auto& [entity, rate] : rule.summons) rates[entity] += rate;
+        }
+        if (rates.empty()) return 0;
+        const auto summons = SummonStorageRef(context, g_summonStorage[2]);
+        const auto names = SummonStorageRef(context, g_summonStorage[3]);
+        const auto health = SummonStorageRef(context, g_summonStorage[4]);
+        const auto temporary = SummonStorageRef(context, g_summonStorage[5]);
+        if (!summons.storage || !names.storage || !health.storage || !temporary.storage) return 0;
+        const auto clock = gs::ReadClock(g_clock());
+        if (!clock.has) return 0;
+        const auto* begin = gs::Read<const std::int32_t*>(summons.storage, gs::StorageIdsBeginOffset);
+        const auto* end = gs::Read<const std::int32_t*>(summons.storage, gs::StorageIdsEndOffset);
+        if (!begin || end < begin || end - begin > 4096) return 0;
+        std::unordered_map<std::string, unsigned int> counts;
+        for (auto id = begin; id != end; ++id)
+        {
+            if (*id <= 0 || !gs::FindComponent(summons, static_cast<unsigned int>(*id))) continue;
+            const auto* life = gs::FindComponent(health, static_cast<unsigned int>(*id));
+            if (life && !(gs::Read<float>(life, gs::HealthCurrentOffset) > 0.0f)) continue;
+            // CreateSummon adds duration to the same game clock and stores the
+            // absolute expiry at Temporary+8. Some summons have no expiry.
+            const auto* lifetime = gs::FindComponent(temporary, static_cast<unsigned int>(*id));
+            if (lifetime && !(gs::Read<float>(lifetime, 8) >= clock.time)) continue;
+            std::string name;
+            if (gs::ReadDataId(names, *id, name) && rates.count(name) != 0) ++counts[name];
+        }
+        return ms::SummonPowerBonus(rates, counts);
+    }
+
+    int GuardedSummonPower(const void* context, unsigned int holder)
+    {
+        __try { return ReadSummonPower(context, holder); }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            InterlockedExchange(&g_summonPowerFault, 1);
+            return 0;
+        }
+    }
+
+    int SummonPowerDetour(void* context, unsigned int holder)
+    {
+        const int base = g_magicPowerOriginal(context, holder);
+        if (g_summonPowerFault || holder == 0) return base;
+        try
+        {
+            const int bonus = GuardedSummonPower(context, holder);
+            if (g_summonPowerFault && LogBudget()) Log("summon Magic Power read fault; feature disabled for this session");
+            if (bonus > 0 && LogBudget())
+                Log("entity %u: active summons add %d Magic Power%s", holder, bonus, g_active ? "" : " (Mode=log: not applied)");
+            return !g_active ? base : base > INT_MAX - bonus ? INT_MAX : base + bonus;
+        }
+        catch (...) { return base; }
+    }
+
+    bool InstallSummonPower()
+    {
+        if (_stricmp(g_extender->gameExecutableSha256,
+                "a9829bf8424a3b2fb47bcfb6c2845a48f55017b06ea255b4ad4838ce75ee28d6") != 0
+            || Rva(g_layout.magicPower) != 0x716940) return false;
+        for (auto& spec : g_summonStorage)
+            if (!g_extender->findRttiVtable(g_extender->pluginHandle, spec.storageRtti, &spec.storageVtable)
+                || !spec.storageVtable || !g_extender->findRttiVtable(g_extender->pluginHandle,
+                    spec.componentRtti, &spec.componentVtable) || !spec.componentVtable) return false;
+        g_clock = reinterpret_cast<const void* (*)()>(
+            static_cast<const unsigned char*>(g_extender->gameBase) + 0x20990);
+        return Detour(g_layout.magicPower, reinterpret_cast<void*>(&SummonPowerDetour), g_magicPowerOriginal,
+            "Magic Power getter for summon scaling");
+    }
+
     // Returns the status for the update guard.
     unsigned int Install(char* detail, std::size_t size)
     {
@@ -425,11 +639,22 @@ namespace
             static_cast<unsigned long long>(Rva(g_layout.knockbackRoutine)),
             static_cast<unsigned long long>(Rva(g_layout.knockbackStrengthReturn)),
             g_layout.failure[0] == '\0' ? "" : "; note: ", g_layout.failure);
+        const bool wantCollision = !g_collisionRules->empty();
+        const bool wantSummonPower = !g_summonPowerRules->empty();
+        const bool summonPower = wantSummonPower && InstallSummonPower();
+        if (wantSummonPower)
+            Log("summon Magic Power: %zu rule(s), %s", g_summonPowerRules->size(),
+                summonPower ? (g_active ? "active" : "log only") : "hook unavailable on this build");
+        const bool collision = wantCollision && InstallCollision();
+        if (wantCollision)
+            Log("collision stackers: %zu rule(s), %s", g_collisionRules->size(),
+                collision ? (g_active ? "active" : "log only") : "hook unavailable on this build");
         if (g_index->Empty())
         {
-            Log("idle: no ability has bleed_magic or knockback_magic; nothing hooked");
-            _snprintf_s(detail, size, _TRUNCATE, "no ability opts in; nothing hooked");
-            return SOULASH_PLUGIN_STATUS_ACTIVE;
+            _snprintf_s(detail, size, _TRUNCATE, "collision stackers: %s",
+                collision ? (g_active ? "active" : "log only") : (wantCollision ? "unavailable" : "none configured"));
+            return (wantCollision && !collision) || (wantSummonPower && !summonPower)
+                ? SOULASH_PLUGIN_STATUS_DEGRADED : SOULASH_PLUGIN_STATUS_ACTIVE;
         }
         g_magicPower = reinterpret_cast<StatFn>(const_cast<unsigned char*>(g_layout.magicPower));
         // The getter first: a routine hook without it would only mark scopes.
@@ -453,9 +678,27 @@ namespace
             knockback ? "hooked" : (wantKnockback ? "NOT available" : "not needed"));
         Log("active: game build %.8s, %s", g_extender->gameExecutableSha256[0] == '\0' ? "unknown " : g_extender->gameExecutableSha256,
             detail);
-        if ((wantBleed && !bleed) || (wantKnockback && !knockback)) return SOULASH_PLUGIN_STATUS_DEGRADED;
+        if ((wantBleed && !bleed) || (wantKnockback && !knockback) || (wantCollision && !collision)
+            || (wantSummonPower && !summonPower))
+            return SOULASH_PLUGIN_STATUS_DEGRADED;
         return SOULASH_PLUGIN_STATUS_ACTIVE;
     }
+}
+
+extern "C" float ScaleKnockbackCollision(const void* context, unsigned int target, float damage) noexcept
+{
+    if (!(damage > 0) || target == 0 || g_collisionReadFault) return damage;
+    try
+    {
+        const double bonus = GuardedCollisionBonus(context, target);
+        if (g_collisionReadFault && LogBudget()) Log("collision stack read fault; feature disabled for this session");
+        const float scaled = ms::ScaleCollisionDamage(damage, bonus);
+        if (scaled != damage && LogBudget())
+            Log("collision damage for target %u: %.2f -> %.2f%s", target, damage, scaled,
+                g_active ? "" : " (Mode=log: not applied)");
+        return g_active ? scaled : damage;
+    }
+    catch (...) { return damage; }
 }
 
 extern "C" __declspec(dllexport) BOOL WINAPI SoulashExtenderPluginLoad(const SoulashExtenderInterface* extender)

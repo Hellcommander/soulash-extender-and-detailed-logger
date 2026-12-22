@@ -520,6 +520,16 @@ namespace soulash::conditions
                 return FromBool(s.inSettlement.value == args.boolean);
             }
             if (name == "companions") return InRange(args, s.companions);
+            if (name == "passive_enabled")
+            {
+                // True unless the holder turned the passive off on the Skills
+                // screen (0.10.7+). Does not ask whether the holder has it.
+                if (args.type != Json::Type::String || args.text.empty() || !s.disabledPassives.has)
+                {
+                    return Tri::Unknown;
+                }
+                return FromBool(s.disabledPassives.value.count(args.text) == 0);
+            }
             return Tri::Unknown; // unsupported predicate
         }
     }
@@ -759,7 +769,7 @@ namespace soulash::conditions
             "weapon_class", "shield", "holder_tag", "target_tag", "party", "health_percent",
             "stamina_percent", "target_health_percent", "stacker", "equipped", "inventory_count",
             "skill_level", "time_of_day", "season", "biome", "in_combat", "in_settlement",
-            "companions"};
+            "companions", "passive_enabled"};
         return supported;
     }
 

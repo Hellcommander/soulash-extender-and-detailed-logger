@@ -90,6 +90,63 @@ the same getters; the getters must read the expected statistics).
 
 ## How the plugin works
 
+### Target stackers and collision damage
+
+A mod can define one rule in `<mod>/extender/knockback_collision.json`:
+
+```json
+{
+  "spec": 1,
+  "stacker": "arendeth_baromancy_momentum",
+  "bonus_per_stack": 0.05,
+  "max_stacks": 6
+}
+```
+
+The bonus is additive per stack and multiplies the final collision damage
+dealt to the displaced creature by ability knockback. It uses that creature's
+unexpired stacks, regardless of who applied them or which ability knocked the
+creature back. The initial hit and knockback distance are independent.
+
+The collision hook is currently verified for Soulash 2 0.10.7.1
+(`a9829bf8`). It adjusts the damage immediately before the game writes the
+target's Health. MagicScaling's `Mode=log` prints the original and proposed
+damage. `Mode=active` applies the bonus. Missing layouts, components or clock
+data leave the game's original damage in place.
+
+### Magic Power from active summons
+
+Place `summon_magic_power.json` in the mod's `extender` folder:
+
+```json
+{
+  "spec": 1,
+  "rules": [
+    {
+      "passive": "my_mod_swarm",
+      "holder_tags": ["5"],
+      "summons": {"my_mod_wisp": 10}
+    }
+  ]
+}
+```
+
+This example adds 10 Magic Power per active wisp to a player who earned
+`my_mod_swarm` and has it enabled. A holder needs any listed tag. The
+rule reads earned passives, so item-granted passives are outside its scope.
+Multiple matching rules add their bonuses, capped at 1000 Magic Power. A
+summon counts while it has the game's Summon component in the current
+registry. Dead creatures and expired Temporary entities are excluded. The
+rule counts matching summons from any caster in that registry.
+
+The hook is pinned to 0.10.7.1 (`a9829bf8`). The native passive collector
+reads the earned-passive tree at Skills +0x38 and checks disabled IDs at
++0x78. CreateSummon registers type 67 and stores timed summons' expiry at
+Temporary +0x08. The hook reads these components and adjusts the getter's
+result in MagicScaling `Mode=active`. Log mode shows the proposed bonus.
+
+### Magic Power scaling
+
 * It detours the bleed and knockback routines. On entry it reads the ability id
   (`std::string` at `Ability+0`) and, when that ability carries the matching key,
   records on the current thread "Strength(caster) from this call site means

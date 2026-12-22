@@ -177,6 +177,32 @@ void TestExtraEffectsLayout()
 void TestExtraEffectsRules()
 {
     namespace xe = soulash_plugins::extra_effects;
+    {
+        xe::Parsed cleanse;
+        std::string error;
+        Check(xe::ParseAbility(R"({"id":"ward","target":"self","effects":{"clear_self_stackers":["acid_corrosion"]}})",
+                  cleanse, error) && !cleanse.chances.Empty()
+            && cleanse.chances.clearSelfStackers == std::vector<std::string>{"acid_corrosion"},
+            "cleanse keeps the named stacker id");
+        Check(xe::ParseAbility(R"({"id":"ward","target":"aoe_tile","effects":{"clear_self_stackers":["acid_corrosion"]}})",
+                  cleanse, error) && cleanse.chances.Empty() && !cleanse.notes.empty(),
+            "a cleanse refuses an ambiguous non-self cast");
+        Check(xe::ParseAbility(R"({"id":"wave","effects":{"stacker_count":1,"clear_timed_on_stacker":["88","89"]},"effects_keys":{"stacker":"soak"}})",
+                  cleanse, error) && !cleanse.chances.Empty()
+            && cleanse.chances.timedCleanseStacker == "soak"
+            && cleanse.chances.clearTimedAbilities == std::vector<std::string>{"88", "89"},
+            "timed cleanse binds to the native stacker");
+        Check(xe::ParseAbility(R"({"id":"wave","effects":{"clear_timed_on_stacker":["88"]}})",
+                  cleanse, error) && cleanse.chances.Empty() && !cleanse.notes.empty(),
+            "timed cleanse requires a native stacker");
+        Check(xe::ParseAbility(R"({"id":"revert","target":"self","effects":{"end_self_transformation":true,"clear_self_stackers":["wolf"]}})",
+                  cleanse, error) && !cleanse.chances.Empty() && cleanse.chances.endSelfTransformation
+            && cleanse.chances.clearSelfStackers == std::vector<std::string>{"wolf"},
+            "reversion can be combined with clearing named form stacks");
+        Check(xe::ParseAbility(R"({"id":"revert","target":"actor","effects":{"end_self_transformation":true}})",
+                  cleanse, error) && cleanse.chances.Empty() && !cleanse.notes.empty(),
+            "reversion requires a self ability");
+    }
     Check(xe::AliasFor("critical_hit").kind == xe::AliasKind::Rename
         && std::string(xe::AliasFor("critical_hit").target) == "critical_hit_chance", "extra effects: critical_hit alias");
     Check(xe::AliasFor("slow").kind == xe::AliasKind::Rename && std::string(xe::AliasFor("slow").target) == "movement_speed",

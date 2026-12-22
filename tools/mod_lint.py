@@ -40,6 +40,9 @@ EXTENDER_KEYS = {
     "repeat_chance": "ExtraEffects", "apply_chance": "ExtraEffects", "stacker_target": "ExtraEffects",
     "stackers": "ExtraEffects", "triggers": "ExtraEffects", "trigger_ability": "ExtraEffects",
     "knockback_magic": "MagicScaling", "bleed_magic": "MagicScaling",
+    "clear_self_stackers": "ExtraEffects",
+    "clear_timed_on_stacker": "ExtraEffects",
+    "end_self_transformation": "ExtraEffects",
 }
 # Plain bookkeeping keys a mod may carry at the top of an ability file.
 IGNORED_TOP = {"_file", "_comment", "note", "notes"}

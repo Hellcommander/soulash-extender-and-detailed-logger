@@ -367,6 +367,37 @@ soulash 2 extender where needed")
   summon_target, Void death_cap_stacks cast_ability, Sanguimancy damage_negation 'bleed' (sanguimancy has 31
   uncommitted owner edits: untouched).
 
+SESSION 2026-12-06: PASSIVE TOGGLES (0.10.7) + SKILLS SIZE REGRESSION
+- 0.10.7 lets the player turn passives off (Skills screen, right mouse / gamepad Y). The game keeps the turned-off ids in
+  Skills +0x78 (std::set<std::string>); its passive check 0x2B1D60 first calls 0x2B2630, which skips a passive found there
+  (and, for a non-player with a Party component, consults the player's set for party-wide passives: not mirrored).
+- REGRESSION FOUND: 0.10.7 grew the Skills component 0x88 -> 0x98 (ECStorage<Skills> remove 0x450ce0, ctor 0x80da0).
+  The Triggers plugin still used 0x88, so skill_level read the wrong memory for every entity but the first Skills
+  component: the vtable check failed and skill_level was unknown -> fail closed. Every rule gated on skill_level
+  (Chaos Weaving, Baromancy, Ionic Thunderstorm) was effectively off on 0.10.7. All other strides re-checked against
+  0.10.7 and unchanged. Fix: ResolveStorages picks 0x98 or 0x88 by StrideFits (every live component's vtable lines up)
+  and logs it: `Skills=ok(0x98, passive toggles readable)`.
+- New predicate `passive_enabled: "<passive id>"` (evaluator, validator, BackedPredicates, docs). Unknown without a
+  readable Skills component; on the 0x88 layout nothing can be off, so it is true. Event log adds passives_off=N.
+- Mods: Baromancy (4 rules), Chaos Weaving (10 rules, via make_extender_variants.py) and Hydromancy gate their passive
+  rules on passive_enabled. Hydromancy's Fluid Body rule had NO when (any creature hit rolled Deflect Pulse): now Player +
+  level 19 + passive; extender/variants/passives.json drops the interim on_attack_cast row.
+- FIRST IN-GAME CHECK: the state source line should say Skills=ok(0x98, ...); turn Turbulence Field off and attack:
+  the attack line shows passives_off=1 and the rule is blocked by condition.
+
+SESSION 2026-12-05 (later): SCATTER CASTS + SKILL CAPSTONES (owner: chain magic stops at 47; Cinderstorm 50 should be
+an Ionic Thunderstorm whose bolts have two stages, the strike and a ground blast radius)
+- effects.json `cast` gains `scatter` 1..8 and `count` 1..16 (src/effects.cpp, tools/effects_compile.py, docs/effects.md):
+  each copy is aimed at a random tile within `scatter` (Chebyshev, never the centre) of the storm centre = the area the
+  triggering cast's ability was aimed at (AbilityUser+0x188 point list, centroid; read at the on-cast trigger), else the
+  event's other entity, else the holder. Delayed scatter casts keep the centre from when they were scheduled
+  (PendingCast.centre). rules::ScatterOffset is unit tested. Triggers installs the consumer (aim) hook whenever it has
+  rules. NOT RUN IN GAME: first check the 'storm centre for entity N: tile x,y,z' line is inside the cast area.
+- Chain Magic: L48 Lattice of Chains (amp), L50 Thousand Chains (aoe_self r4; extender variant adds 3 Links via
+  ExtraEffects stackers) with its own radius-4 FX. Cinderstorm: L50 Ionic Thunderstorm (aoe_tile r4 rain; plain game
+  6 Ionic Strike entities; extender: 11 Ionic Bolt scatter casts over 5 turns, each a radius-1 ground blast + stun,
+  two-stage FX ionic_bolt -> ionic_blast). Files: extender\effects.json, extender\variants\abilities Ionic_*.json.
+
 OPEN WORK, PRIORITISED
 
 1. MULTI-SET ABILITY BARS (current user request; static analysis DONE, probe plugin WRITTEN, nothing run in-game)

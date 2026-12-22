@@ -133,6 +133,7 @@ namespace
     // shows the item until then).
     bool g_throwsEnabled = true;
     bool g_aimEventCasts = true;   // Triggers.ini AimEventCasts
+    bool g_aimHooked = false;      // queued-ability consumer hooked (InstallAim)
     unsigned int g_throwConsumeDelayMs = 2000;
     unsigned int g_exceptionLines = 0;
     void* g_exceptionHandler = nullptr;
@@ -445,22 +446,42 @@ namespace
     void ResolveStorages(const void* context)
     {
         g_storagesResolved = true;
-        char summary[600] = "";
+        char summary[900] = "";
         for (StorageSpec& spec : g_storages)
         {
             const unsigned char* storage = gs::RegistryStorage(context, spec.index);
             const bool vtableOk = storage != nullptr && spec.storageVtable != nullptr
                 && gs::Read<const void*>(storage, 0) == spec.storageVtable;
             spec.ok = vtableOk;
+            const char* strideNote = "";
             if (vtableOk)
             {
                 spec.ref->storage = storage;
                 spec.ref->stride = spec.stride;
                 spec.ref->componentVtable = spec.componentVtable;
+                // Skills grew in 0.10.7 (0x88 -> 0x98, with the disabled-passive
+                // set): take the size every live component lines up with.
+                if (spec.ref == &g_access.skills)
+                {
+                    if (gs::StrideFits(storage, gs::SkillsSize0107, spec.componentVtable))
+                    {
+                        spec.ref->stride = gs::SkillsSize0107;
+                        strideNote = "(0x98, passive toggles readable)";
+                    }
+                    else if (gs::StrideFits(storage, gs::SkillsSize, spec.componentVtable))
+                    {
+                        strideNote = "(0x88, no passive toggles)";
+                    }
+                    else
+                    {
+                        spec.ref->stride = gs::SkillsSize0107;
+                        strideNote = "(size unconfirmed, using 0x98)";
+                    }
+                }
             }
-            char part[64];
-            _snprintf_s(part, _TRUNCATE, "%s%s=%s", summary[0] == '\0' ? "" : " ", spec.name,
-                vtableOk ? "ok" : (storage == nullptr ? "missing" : "WRONG VTABLE"));
+            char part[96];
+            _snprintf_s(part, _TRUNCATE, "%s%s=%s%s", summary[0] == '\0' ? "" : " ", spec.name,
+                vtableOk ? "ok" : (storage == nullptr ? "missing" : "WRONG VTABLE"), strideNote);
             strncat_s(summary, part, _TRUNCATE);
         }
         g_queueUsable = g_storages[0].ok && g_gameNew != nullptr && g_abilityRegistry != nullptr
@@ -607,6 +628,83 @@ namespace
         }
     }
 
+    bool EventTargetTile(rules::EventKind kind, std::uint32_t holder, std::uint32_t target,
+        soulash_plugins::TilePoint* at);
+    bool FireCastAt(const void* context, std::uint32_t holder, const std::string& abilityId, const std::string& rule,
+        const soulash_plugins::TilePoint& at);
+    bool GuardedEntityTile(std::uint32_t entity, soulash_plugins::TilePoint* at);
+
+    // `scatter` casts: one random tile within `radius` of the storm centre.
+    void FireScattered(const void* context, std::uint32_t holder, const std::string& abilityId, const std::string& rule,
+        unsigned int radius, const rules::StormCentre& centre)
+    {
+        if (!centre.has || (g_active && !g_aimHooked))
+        {
+            Log("rule %s: '%s' not cast: %s", rule.c_str(), abilityId.c_str(),
+                !centre.has ? "no storm centre could be read for its scatter" : "scatter needs the queued-ability consumer hook");
+            return;
+        }
+        std::int32_t dx = 0, dy = 0;
+        rules::ScatterOffset(radius, std::uniform_real_distribution<double>(0.0, 1.0)(*g_rng), dx, dy);
+        soulash_plugins::TilePoint at;
+        at.x = centre.x + dx;
+        at.y = centre.y + dy;
+        at.z = centre.z;
+        FireCastAt(context, holder, abilityId, rule, at);
+    }
+
+    // The centre of the area the holder's last ability was aimed at
+    // (AbilityUser+0x188: the game stores an aoe ability's area there).
+    bool GuardedCastAreaCentre(std::uint32_t holder, rules::StormCentre* centre)
+    {
+        __try
+        {
+            const unsigned char* user = gs::FindComponent(g_access.abilityUser, holder);
+            if (user == nullptr) return false;
+            const auto* points = reinterpret_cast<const soulash_plugins::PointVector*>(
+                user + soulash_plugins::AbilityUserPositionsOffset);
+            if (points->begin == nullptr || points->end <= points->begin) return false;
+            const std::size_t bytes = static_cast<std::size_t>(points->end - points->begin);
+            if (bytes % soulash_plugins::PointSize != 0) return false;
+            const std::size_t count = bytes / soulash_plugins::PointSize;
+            if (count == 0 || count > soulash_plugins::MaximumPathPoints) return false;
+            long long sx = 0, sy = 0;
+            soulash_plugins::TilePoint point;
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                std::memcpy(&point, points->begin + i * soulash_plugins::PointSize, soulash_plugins::PointSize);
+                sx += point.x;
+                sy += point.y;
+            }
+            centre->has = true;
+            centre->x = static_cast<std::int32_t>(sx / static_cast<long long>(count));
+            centre->y = static_cast<std::int32_t>(sy / static_cast<long long>(count));
+            centre->z = point.z;
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    // Storm centre for an event: a cast's own area, else the event's other
+    // entity, else the holder.
+    rules::StormCentre FindStormCentre(rules::EventKind kind, std::uint32_t holder, std::uint32_t target)
+    {
+        rules::StormCentre centre;
+        if (kind == rules::EventKind::Cast && GuardedCastAreaCentre(holder, &centre)) return centre;
+        soulash_plugins::TilePoint at;
+        if ((target != 0 && GuardedEntityTile(target, &at)) || GuardedEntityTile(holder, &at))
+        {
+            centre.has = true;
+            centre.x = at.x;
+            centre.y = at.y;
+            centre.z = at.z;
+        }
+        return centre;
+    }
+
     // Delayed casts whose holder stopped taking turns (died, despawned: the
     // temporary entities of a mod do that all the time) are dropped once the
     // game clock passes their expiry; checked at most once per game turn.
@@ -655,7 +753,14 @@ namespace
                 }
                 continue;
             }
-            FireCast(context, holder, target, due.abilityId, due.rule, " (delayed cast due)");
+            if (due.scatter > 0)
+            {
+                FireScattered(context, holder, due.abilityId, due.rule, due.scatter, due.centre);
+            }
+            else
+            {
+                FireCast(context, holder, target, due.abilityId, due.rule, " (delayed cast due)");
+            }
         }
     }
 
@@ -692,11 +797,6 @@ namespace
             break;
         }
     }
-
-    bool EventTargetTile(rules::EventKind kind, std::uint32_t holder, std::uint32_t target,
-        soulash_plugins::TilePoint* at);
-    bool FireCastAt(const void* context, std::uint32_t holder, const std::string& abilityId, const std::string& rule,
-        const soulash_plugins::TilePoint& at);
 
     void HandleEvent(const void* context, rules::EventKind kind, std::uint32_t holder, std::uint32_t target,
         std::uint32_t extra, const void* abilityIdString)
@@ -755,15 +855,17 @@ namespace
         // for (blocked-only ticks are the many); 2 logs every matched creature.
         if (logThis && (!turn || g_logTurnEvents >= 2 || outcome.allowed > 0) && EventLogBudget())
         {
-            char stateText[300];
+            char stateText[340];
             _snprintf_s(stateText, _TRUNCATE,
-                "health=%s%.0f stamina=%s%.0f weapon=%s shield=%s tags=%s%zu skills=%s%zu stacks=%s%zu party=%s companions=%s%.0f time=%s/%s inventory=%s%zu",
+                "health=%s%.0f stamina=%s%.0f weapon=%s shield=%s tags=%s%zu skills=%s%zu passives_off=%s%zu stacks=%s%zu party=%s companions=%s%.0f time=%s/%s inventory=%s%zu",
                 state.healthPercent.has ? "" : "?", state.healthPercent.value,
                 state.staminaPercent.has ? "" : "?", state.staminaPercent.value,
                 state.weaponClass.has ? state.weaponClass.value.c_str() : "?",
                 state.shield.has ? (state.shield.value ? "yes" : "no") : "?",
                 state.holderTags.has ? "" : "?", state.holderTags.has ? state.holderTags.value.size() : 0,
                 state.skills.has ? "" : "?", state.skills.has ? state.skills.value.size() : 0,
+                state.disabledPassives.has ? "" : "?",
+                state.disabledPassives.has ? state.disabledPassives.value.size() : 0,
                 state.stackers.has ? "" : "?", state.stackers.has ? state.stackers.value.size() : 0,
                 state.party.has ? state.party.value.c_str() : "?",
                 state.companions.has ? "" : "?", state.companions.value,
@@ -778,9 +880,28 @@ namespace
         }
         soulash_plugins::TilePoint eventTile{};
         const bool aimAtTarget = !outcome.casts.empty() && EventTargetTile(kind, holder, target, &eventTile);
+        rules::StormCentre centre;
+        bool centreRead = false;
+        auto stormCentre = [&]() -> const rules::StormCentre& {
+            if (!centreRead)
+            {
+                centre = FindStormCentre(kind, holder, target);
+                centreRead = true;
+                if (EventLogBudget())
+                {
+                    Log("storm centre for entity %u: %s %d,%d,%d", holder, centre.has ? "tile" : "UNKNOWN", centre.x,
+                        centre.y, centre.z);
+                }
+            }
+            return centre;
+        };
         for (const rules::Cast& cast : outcome.casts)
         {
-            if (aimAtTarget)
+            if (cast.scatter > 0)
+            {
+                FireScattered(context, holder, cast.abilityId, cast.mod + "/" + cast.rule, cast.scatter, stormCentre());
+            }
+            else if (aimAtTarget)
             {
                 FireCastAt(context, holder, cast.abilityId, cast.mod + "/" + cast.rule, eventTile);
             }
@@ -804,6 +925,8 @@ namespace
             pending.rule = rule;
             pending.turnsLeft = cast.delayTurns;
             pending.expiresAt = rules::PendingExpiry(clock.has, clock.time, cast.delayTurns);
+            pending.scatter = cast.scatter;
+            if (cast.scatter > 0) pending.centre = stormCentre();
             gs::ReadDataId(g_access.name, static_cast<std::int32_t>(holder), pending.holderDataId);
             g_pending->push_back(std::move(pending));
             if (EventLogBudget())
@@ -1111,7 +1234,6 @@ namespace
     RemoveFromTileFn g_removeFromTile = nullptr;
     DestroyEntityFn g_destroyEntity = nullptr;
     bool g_throwHooked = false;
-    bool g_aimHooked = false;
     unsigned long long g_throwEvents = 0;
     unsigned int g_throwMismatchLogs = 0;
     char g_throwSummary[160] = "throws: not hooked";
@@ -1701,19 +1823,6 @@ namespace
         }
     }
 
-    bool AnyEventRuleToAim()
-    {
-        const rules::EventKind kinds[] = {rules::EventKind::Attack, rules::EventKind::Damaged, rules::EventKind::Dodge,
-            rules::EventKind::Block, rules::EventKind::Crit};
-        for (const rules::EventKind kind : kinds)
-        {
-            rules::Event event;
-            event.kind = kind;
-            if (rules::AnyRuleFor(*g_mods, event)) return true;
-        }
-        return false;
-    }
-
     // throws.json: Throw::update (the event) and the queued-ability consumer
     // (aiming the casts at the landing tile). Nothing is hooked without rules.
     void InstallThrows(const unsigned char* queuedAbility)
@@ -1855,11 +1964,11 @@ namespace
         {
             Log("event casts: AimEventCasts=0; attack / damaged / dodge / block / crit casts go to the holder's current target");
         }
-        else if (AnyEventRuleToAim())
+        else if (g_ruleCount > 0)
         {
             InstallAim(anchors.queuedAbility);
             Log("event casts: %s", g_aimHooked
-                ? "attack / damaged / dodge / block / crit casts are aimed at the event's other entity when it is not the holder's current target"
+                ? "attack / damaged / dodge / block / crit casts are aimed at the event's other entity when it is not the holder's current target; scatter casts land on random tiles"
                 : "queued-ability consumer NOT hooked; event casts go to the holder's current target");
         }
         char hooks[400];

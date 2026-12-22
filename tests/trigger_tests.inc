@@ -614,6 +614,56 @@ void TestGameState()
     Check(state.skills.has && state.skills.value.size() == 3 && state.skills.value.at("arendeth_runic_magic") == 5
             && state.skills.value.at("zzz_last") == 12,
         "state: skill levels read from the live std::map");
+    Check(state.disabledPassives.has && state.disabledPassives.value.empty(),
+        "state: the 0.10.6.1 Skills layout cannot turn passives off (none off)");
+    {
+        // 0.10.7: Skills is 0x98 with std::set<std::string> of turned-off passives at +0x78.
+        FakeStorage skills107(gs::SkillsSize0107);
+        std::map<std::string, int> levels107{{"arendeth_baromancy", 30}};
+        std::set<std::string> off{"arendeth_baromancy_turbulence_field", "zzz_other"};
+        std::set<std::string> none;
+        const std::size_t a = skills107.Add(holder);
+        std::memcpy(skills107.dense.data() + a + gs::SkillsLevelMapOffset, &levels107, sizeof(levels107));
+        std::memcpy(skills107.dense.data() + a + gs::SkillsDisabledPassivesOffset, &off, sizeof(off));
+        const std::size_t b = skills107.Add(target);
+        std::memcpy(skills107.dense.data() + b + gs::SkillsDisabledPassivesOffset, &none, sizeof(none));
+        skills107.Finish();
+        Check(gs::StrideFits(skills107.object.data(), gs::SkillsSize0107, skills107.vtable),
+            "stride: 0x98 fits a 0.10.7 Skills storage");
+        Check(!gs::StrideFits(skills107.object.data(), gs::SkillsSize, skills107.vtable),
+            "stride: 0x88 does not fit a 0.10.7 Skills storage");
+        Check(gs::StrideFits(skills.object.data(), gs::SkillsSize, skills.vtable)
+                && !gs::StrideFits(skills.object.data(), gs::SkillsSize0107, skills.vtable),
+            "stride: a single 0x88 component fits only 0x88");
+        gs::Access access107 = access;
+        access107.skills = skills107.Ref();
+        soulash::conditions::Snapshot s107;
+        gs::BuildSnapshot(access107, holder, 0, s107, clock);
+        Check(s107.skills.has && s107.skills.value.at("arendeth_baromancy") == 30, "state 0.10.7: skill levels still at +8");
+        Check(s107.disabledPassives.has && s107.disabledPassives.value == off, "state 0.10.7: turned-off passives read");
+        soulash::conditions::Snapshot t107;
+        gs::BuildSnapshot(access107, target, 0, t107, clock);
+        Check(t107.disabledPassives.has && t107.disabledPassives.value.empty(), "state 0.10.7: none turned off");
+        soulash::conditions::ConditionSet gate;
+        std::string gateError;
+        Check(gate.Load("{\"spec\":1,\"triggers\":[{\"id\":\"t\",\"on\":{\"attack\":true},\"cast\":\"b\","
+                        "\"when\":{\"passive_enabled\":\"arendeth_baromancy_turbulence_field\"}}]}", gateError),
+            "passive_enabled: document loads");
+        Check(!soulash::conditions::IsTriggerAllowed(gate, gate.Triggers()[0], s107,
+                  soulash_plugins::trigger_rules::BackedPredicates()),
+            "passive_enabled: a turned-off passive blocks its rule");
+        Check(soulash::conditions::IsTriggerAllowed(gate, gate.Triggers()[0], t107,
+                  soulash_plugins::trigger_rules::BackedPredicates()),
+            "passive_enabled: an untouched passive lets its rule fire");
+        Check(soulash::conditions::IsTriggerAllowed(gate, gate.Triggers()[0], state,
+                  soulash_plugins::trigger_rules::BackedPredicates()),
+            "passive_enabled: on 0.10.6.1 nothing is turned off");
+        soulash::conditions::Snapshot nobody107;
+        gs::BuildSnapshot(access107, 4242, 0, nobody107, clock);
+        Check(!soulash::conditions::IsTriggerAllowed(gate, gate.Triggers()[0], nobody107,
+                  soulash_plugins::trigger_rules::BackedPredicates()),
+            "passive_enabled: no Skills component fails closed");
+    }
     Check(!state.biome.has && !state.inCombat.has && !state.inSettlement.has,
         "state: predicates without a backing stay unknown");
     {
@@ -787,6 +837,51 @@ void TestTriggerRules()
     Check(out.matched == 1 && out.allowed == 1 && out.casts.size() == 1 && out.casts[0].abilityId == "N"
             && out.casts[0].delayTurns == 0,
         "rules: a mod-defined tag matches as stored, and delay 0 casts at once");
+
+    // Effects triggers: `scatter` + `count` (random tiles around the storm centre).
+    rules::ModRules storm;
+    storm.mod = "st";
+    Check(storm.effects.Load("{\"spec\":1,\"mod\":\"st\",\"requires\":[\"delay\",\"on_kill\"],\"triggers\":["
+                             "{\"id\":\"bolts\",\"on\":{\"kill\":true},\"do\":{\"all\":["
+                             "{\"delay\":0,\"do\":{\"cast\":{\"spell\":\"B\",\"scatter\":3,\"count\":4}}},"
+                             "{\"delay\":1,\"do\":{\"cast\":{\"spell\":\"B\",\"scatter\":2,\"count\":2}}}]}}]}", error),
+        "rules: scatter/count effects document loads");
+    storm.hasEffects = true;
+    std::vector<rules::ModRules> stormMods;
+    stormMods.push_back(std::move(storm));
+    out = rules::Evaluate(stormMods, kill, state, low, 16, true);
+    bool scattered = out.casts.size() == 4 && out.delayed.size() == 2;
+    for (const auto& c : out.casts) scattered = scattered && c.abilityId == "B" && c.scatter == 3;
+    for (const auto& c : out.delayed) scattered = scattered && c.scatter == 2 && c.delayTurns == 1;
+    Check(scattered, "rules: count copies a scattered cast, scatter is carried to now and delayed casts");
+    soulash::effects::EffectSet badStorm;
+    Check(!badStorm.Load("{\"spec\":1,\"mod\":\"b\",\"triggers\":[{\"id\":\"x\",\"on\":{\"kill\":true},"
+                         "\"do\":{\"cast\":{\"spell\":\"B\",\"scatter\":9}}}]}", error),
+        "rules: scatter above 8 is refused");
+    Check(!badStorm.Load("{\"spec\":1,\"mod\":\"b\",\"triggers\":[{\"id\":\"x\",\"on\":{\"kill\":true},"
+                         "\"do\":{\"cast\":{\"spell\":\"B\",\"count\":17}}}]}", error),
+        "rules: count above 16 is refused");
+
+    // ScatterOffset: every tile of the square except the centre, uniformly.
+    {
+        std::set<std::pair<int, int>> seen;
+        bool inside = true;
+        for (int i = 0; i < 48; ++i)
+        {
+            std::int32_t dx = 0, dy = 0;
+            rules::ScatterOffset(3, (i + 0.5) / 48.0, dx, dy);
+            inside = inside && dx >= -3 && dx <= 3 && dy >= -3 && dy <= 3 && !(dx == 0 && dy == 0);
+            seen.insert({dx, dy});
+        }
+        std::int32_t lowX = 0, lowY = 0, highX = 0, highY = 0;
+        rules::ScatterOffset(3, 0.0, lowX, lowY);
+        rules::ScatterOffset(3, 0.999999, highX, highY);
+        Check(inside && seen.size() == 48 && lowX == -3 && lowY == -3 && highX == 3 && highY == 3,
+            "scatter: radius 3 covers the 48 tiles around the centre and never the centre");
+        std::int32_t zx = 7, zy = 7;
+        rules::ScatterOffset(0, 0.5, zx, zy);
+        Check(zx == 0 && zy == 0, "scatter: radius 0 is no offset");
+    }
 
     // A file requiring an unbacked predicate is unavailable as a whole.
     rules::ModRules strict;

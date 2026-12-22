@@ -33,6 +33,12 @@ void TestVariantPaths()
         "variants: read modes do not write");
     Check(vx::FopenWrites(L"wb") && vx::FopenWrites(L"a") && vx::FopenWrites(L"r+b"),
         "variants: w, a and + write");
+    Check(vx::FopenPreservesContents(L"r+b") && vx::FopenPreservesContents(L"ab, ccs=UTF-8")
+            && !vx::FopenPreservesContents(L"rb") && !vx::FopenPreservesContents(L"w+b"),
+        "variants: seed editor copies for update and append modes only");
+    Check(vx::CreateFilePreservesContents(OPEN_EXISTING) && vx::CreateFilePreservesContents(OPEN_ALWAYS)
+            && !vx::CreateFilePreservesContents(TRUNCATE_EXISTING) && !vx::CreateFilePreservesContents(CREATE_ALWAYS),
+        "variants: existing-content Win32 opens seed editor copies without defeating truncation");
     Check(!vx::CreateFileWrites(GENERIC_READ, OPEN_EXISTING) && !vx::CreateFileWrites(FILE_READ_ATTRIBUTES, OPEN_EXISTING)
             && !vx::CreateFileWrites(0, OPEN_EXISTING),
         "variants: read / attribute / existence opens do not write");

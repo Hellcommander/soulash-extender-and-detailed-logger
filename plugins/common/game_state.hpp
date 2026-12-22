@@ -75,7 +75,11 @@ namespace soulash_plugins::game_state
     constexpr std::size_t EquipmentSize = 0x150;     // getter 0x284b0
     constexpr std::size_t HealthSize = 0x40;         // getter 0x282e0: shl 6
     constexpr std::size_t ItemSize = 0x18;           // getter 0x3b030: x3, x8
-    constexpr std::size_t SkillsSize = 0x88;         // getter 0x12df40
+    constexpr std::size_t SkillsSize = 0x88;         // getter 0x12df40 (0.10.6.1)
+    // 0.10.7 (48b8f5cf) grew Skills to 0x98 (ECStorage<Skills> remove routine
+    // 0x450ce0: exact division by 0x13 << 3; constructor 0x80da0 builds trees
+    // at +0x08..+0x48, a string at +0x58, trees at +0x78 and +0x88).
+    constexpr std::size_t SkillsSize0107 = 0x98;
     constexpr std::size_t StaminaSize = 0x28;        // getter 0x85450: x5, x8
     constexpr std::size_t TagsSize = 0x20;           // getter 0x42e80: shl 5
     constexpr std::size_t WeaponSize = 0x68;         // getter 0x1838a0
@@ -113,6 +117,11 @@ namespace soulash_plugins::game_state
     // Skills: std::map<std::string,int> at +8 = skill id -> level (serialiser
     // 0x80cd0 writes id*level*potential*progress from three maps at +8/+0x18/+0x28).
     constexpr std::uintptr_t SkillsLevelMapOffset = 0x08;
+    // 0.10.7 only (Skills stride 0x98): std::set<std::string> at +0x78 holds
+    // the passive ids the holder turned off on the Skills screen. The game's
+    // own test (0x2b2630, called first by the passive check 0x2b1d60) looks
+    // the passive id up there and skips the passive when found.
+    constexpr std::uintptr_t SkillsDisabledPassivesOffset = 0x78;
     constexpr std::uintptr_t MapNodeLeft = 0x00;
     constexpr std::uintptr_t MapNodeParent = 0x08;
     constexpr std::uintptr_t MapNodeRight = 0x10;
@@ -386,6 +395,23 @@ namespace soulash_plugins::game_state
         return out;
     }
 
+    // MSVC tree lookup for a single exact id. This never inserts a key.
+    inline const unsigned char* FindStringTreeNode(const unsigned char* tree, const std::string& id)
+    {
+        const auto* head = Read<const unsigned char*>(tree, 0);
+        if (!head) return nullptr;
+        const auto* node = Read<const unsigned char*>(head, MapNodeParent);
+        for (unsigned int depth = 0; node && node != head && depth < 64; ++depth)
+        {
+            if (Read<std::uint8_t>(node, MapNodeIsNil) != 0) return nullptr;
+            char name[160];
+            if (!ReadMsvcString(node + MapNodeKey, name, sizeof(name))) return nullptr;
+            const int order = id.compare(name);
+            if (order == 0) return node;
+            node = Read<const unsigned char*>(node, order < 0 ? MapNodeLeft : MapNodeRight);
+        }
+        return nullptr;
+    }
     // In-order walk of std::map<std::string,V> with V an int or a float
     // (bounded; false on a malformed tree).
     template <typename V>
@@ -511,6 +537,63 @@ namespace soulash_plugins::game_state
         return component != nullptr && ReadStringIntMap(component + SkillsLevelMapOffset, out);
     }
 
+    // In-order walk of a std::set<std::string> (bounded; false on a malformed tree).
+    inline bool ReadStringSet(const unsigned char* set, std::set<std::string>& out)
+    {
+        const auto head = Read<const unsigned char*>(set, 0);
+        if (head == nullptr) return false;
+        const unsigned char* node = Read<const unsigned char*>(head, MapNodeParent);   // root
+        const unsigned char* stack[64];
+        unsigned int depth = 0;
+        unsigned int visited = 0;
+        while ((node != nullptr && Read<std::uint8_t>(node, MapNodeIsNil) == 0) || depth > 0)
+        {
+            if (node != nullptr && Read<std::uint8_t>(node, MapNodeIsNil) == 0)
+            {
+                if (depth >= 64) return false;
+                stack[depth++] = node;
+                node = Read<const unsigned char*>(node, MapNodeLeft);
+                continue;
+            }
+            node = stack[--depth];
+            if (++visited > MaximumMapNodes) return false;
+            char key[160];
+            if (ReadMsvcString(node + MapNodeKey, key, sizeof(key))) out.insert(key);
+            node = Read<const unsigned char*>(node, MapNodeRight);
+        }
+        return true;
+    }
+
+    // Passives the holder turned off. Only the 0.10.7 Skills layout has the set;
+    // the 0.10.6.1 layout (0x88) cannot turn passives off, so it reports none.
+    // Unknown (false) when the holder has no readable Skills component.
+    inline bool ReadDisabledPassives(const StorageRef& skills, std::uint32_t entityId, std::set<std::string>& out)
+    {
+        const unsigned char* component = FindComponent(skills, entityId);
+        if (component == nullptr) return false;
+        if (skills.stride == SkillsSize) return true;
+        return skills.stride == SkillsSize0107 && ReadStringSet(component + SkillsDisabledPassivesOffset, out);
+    }
+
+    // Does `stride` fit the storage's dense array: whole number of components,
+    // each starting with the component vtable (up to `sample` of them checked)?
+    inline bool StrideFits(const unsigned char* storage, std::size_t stride, const void* componentVtable,
+        std::size_t sample = 256)
+    {
+        if (storage == nullptr || stride == 0 || componentVtable == nullptr) return false;
+        const auto begin = Read<const unsigned char*>(storage, StorageDenseBeginOffset);
+        const auto end = Read<const unsigned char*>(storage, StorageDenseEndOffset);
+        if (begin == nullptr || end <= begin) return false;
+        const std::size_t bytes = static_cast<std::size_t>(end - begin);
+        if (bytes % stride != 0) return false;
+        const std::size_t count = bytes / stride;
+        for (std::size_t i = 0; i < count && i < sample; ++i)
+        {
+            if (Read<const void*>(begin + i * stride, 0) != componentVtable) return false;
+        }
+        return true;
+    }
+
     struct EquipmentView
     {
         bool present = false;
@@ -604,6 +687,8 @@ namespace soulash_plugins::game_state
         if (ReadTags(access.tags, holder, tags)) snapshot.holderTags = tags;
         std::map<std::string, double> skills;
         if (ReadSkills(access.skills, holder, skills)) snapshot.skills = skills;
+        std::set<std::string> disabledPassives;
+        if (ReadDisabledPassives(access.skills, holder, disabledPassives)) snapshot.disabledPassives = disabledPassives;
         std::map<std::string, double> stackers;
         if (ReadStackers(access.effects, holder, clock, stackers)) snapshot.stackers = stackers;
         std::map<std::string, double> inventory;

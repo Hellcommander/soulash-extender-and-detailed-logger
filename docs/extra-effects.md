@@ -102,6 +102,33 @@ follow-up:
   behaves as the plain game makes it: its own stacker goes to its targets, and
   there are no extra stacks or triggers.
 
+## Clearing a named stacker
+
+A self-targeted ability can set `"clear_self_stackers": ["my_mod_corrosion"]`
+in its `effects` object. The list accepts one to sixteen exact stacker IDs.
+After a successful cast, ExtraEffects clears the caster's count and expiry
+for each named stacker. `Mode=log` records the counts that would be cleared.
+This capability checks the 0.10.7.1 Effects layout before running. It operates
+on stackers from `ability_stackers.json`.
+
+## Expiring timed effects and transformations
+
+Set `"clear_timed_on_stacker": ["88", "89"]` in an ability's `effects` to
+expire one to sixteen exact timed ability IDs on each target reached by that
+ability's native stacker. The ability must declare `effects.stacker_count`
+and `effects_keys.stacker`. Use a target stacker with `apply_caster: false`.
+Hydromancy uses this to replace both vanilla Wet effects when it applies Soak.
+
+A self-targeted ability can set `"end_self_transformation": true` to make the
+game restore the caster's original body on its next transformation update.
+This can be the ability's only effect. If combined with `clear_self_stackers`,
+the named stacks clear when the reversion is scheduled for a transformed
+caster. Arborborn uses this for Return to Wood.
+
+Both actions are guarded by the verified 0.10.7.1 layout. In `Mode=log`,
+ExtraEffects reports matching effects and transformations without changing
+their expiry or the native cast result.
+
 ## Summons that scale with the summoner's Magic Power
 
 In the game only damage scales with Magic Power (`magic_power_damage`); a

@@ -85,6 +85,13 @@ the same consumer hook as item throws (section 8.2), installed whenever a mod
 has such a rule. Self-targeted abilities still land on the holder. Delayed
 casts, `cast` / `turn` rules and `kill` rules keep the current target.
 
+`scatter` casts (docs/effects.md 4.2) are aimed at a random tile around a
+storm centre instead: for a `cast` event the centre of the area the ability
+was aimed at (`AbilityUser+0x188`, the point list the game fills for aoe
+abilities; read at the on-cast trigger, unverified in game), else the event's
+other entity, else the holder. A `storm centre for entity N: tile x,y,z` line
+logs it once per event.
+
 Predicates the live state source can answer today (anything else is unknown; a
 file that `requires` an unbacked predicate is unavailable as a whole):
 
@@ -98,6 +105,7 @@ file that `requires` an unbacked predicate is unavailable as a whole):
 | `equipped` | slot filled / `item_type` by name; `item` = the item entity's data id from its Name component (`+0x08`, e.g. `803` for core_2 Wheat Bread, `core_2_Ice_Rod`); `item_tag` = the item entity's Tags component |
 | `inventory_count` | Equipment `+0x70/+0x78`: `vector<int>` of the item entities in the backpack (what `AStashItems` walks); each adds its Stackable `+0x08` count, or 1 without a Stackable component, under its data id. Unknown when the Name storage is unavailable. |
 | `skill_level` | Skills component: `std::map<string,int>` at `+0x08` (skill id → level) |
+| `passive_enabled` | Skills component, 0.10.7 layout only: `std::set<string>` at `+0x78` of the passive ids the holder turned off (the game's own test `0x2B2630`, called first by the passive check `0x2B1D60`, skips a passive found there; for a non-player with a Party component it also consults the player's set for party-wide passives, which the extender does not). 0.10.7 grew Skills from 0x88 to 0x98 bytes; the plugin picks the size every live component's vtable lines up with and logs it in the `state source` line (`Skills=ok(0x98, passive toggles readable)`). On the 0x88 layout nothing can be turned off, so every passive counts as enabled. The event log shows `passives_off=N`. |
 | `stacker` | Effects component: `std::map<string,int>` stacks at `+0x38`, `std::map<string,float>` expiry time at `+0x48`; a stack whose expiry lies before the clock counts as 0 (the engine's own on_max_stacks code resets it then). Without a clock the entity's last tick time (`+0x6C`) stands in. |
 | `party`, `companions` | Party component (type 50, 0x10 bytes) is carried by the player's companions, not by the player (the owner's `player.sav` has no `Party;` line; `DrawParty` lists the Party storage's entity ids). Player: `in_party` while any companion exists, `companions` = their number. Companion: `in_party`, `companions` = the other members plus the player. Anyone else: `alone`, 0. |
 | `time_of_day`, `season` | the game clock struct (`0x205F0()` in 526b6ab4, located from `ProgressEffects::update`): `+0x20` day-part index (what the UI hands to the day-part translator `0x4CFEF0`; verified in game: 5 = Midday with the sun orb), `+0x14` = 1440 turns per day, `+0x18` time in turns, `+0x00` year, `+0x04` day of the year (1-based), `+0x10` days per year (100). Names from core_2 `day_part` / `year_part`. The exe has no year-part translator (only `day_part` is looked up and `+0x28` is a byte flag), so the season is derived: four equal parts of the year, day 1-25 Spring, 26-50 Summer, 51-75 Autumn, 76-100 Winter (day 50 of the test save logged `Summer`). |

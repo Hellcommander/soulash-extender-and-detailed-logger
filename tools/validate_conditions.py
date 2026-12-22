@@ -235,6 +235,11 @@ def p_biome(args, where, report):
     return name_list(args, BIOMES, where, report, "biome") is not None
 
 
+def p_passive_id(args, where, report):
+    """A passive id string (passive ids are case-sensitive in the game)."""
+    return id_string(args, where, report, "passive")
+
+
 PREDICATES = {
     "weapon_class": (p_weapon_class, {"passive", "ability"}),
     "shield": (p_bool, {"passive", "ability"}),
@@ -254,6 +259,7 @@ PREDICATES = {
     "in_combat": (p_bool, set()),
     "in_settlement": (p_bool, set()),
     "companions": (p_count, set()),
+    "passive_enabled": (p_passive_id, set()),
 }
 
 
@@ -666,6 +672,10 @@ def self_test():
         check("spec version", {"spec": 2, "conditions": []}, True, "spec must be 1"),
         check("bad on_unavailable", doc({"in_combat": True}, extra={"on_unavailable": "maybe"}), True,
               "on_unavailable"),
+        check("passive_enabled takes a passive id",
+              doc({"passive_enabled": "arendeth_baromancy_turbulence_field"}), False),
+        check("passive_enabled refuses a list",
+              doc({"passive_enabled": ["a", "b"]}), True, "passive"),
         check("holder_tag only for passives is accepted on passives",
               doc({"holder_tag": ["Undead", "Demon"]}), False),
         check("a mod-defined tag id is accepted (warning only)",

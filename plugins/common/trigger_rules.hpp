@@ -61,7 +61,32 @@ namespace soulash_plugins::trigger_rules
         std::string rule;    // trigger id
         std::string mod;
         unsigned int delayTurns = 0;   // 0 = now; otherwise after that many turns of the holder
+        unsigned int scatter = 0;      // > 0: aim at a random tile within this many tiles of the storm centre
     };
+
+    // Where scattered casts land around: the area the triggering cast was aimed
+    // at, else the event's other entity, else the holder (set by the plugin).
+    struct StormCentre
+    {
+        bool has = false;
+        std::int32_t x = 0, y = 0, z = 0;
+    };
+
+    // A random offset within `radius` (Chebyshev) of the centre, never the
+    // centre itself: (2r+1)^2 - 1 tiles, picked uniformly from one roll in [0, 1).
+    inline void ScatterOffset(unsigned int radius, double roll, std::int32_t& dx, std::int32_t& dy)
+    {
+        dx = dy = 0;
+        if (radius == 0) return;
+        const std::int32_t side = static_cast<std::int32_t>(2 * radius + 1);
+        const std::int32_t cells = side * side - 1;
+        std::int32_t index = static_cast<std::int32_t>(roll * cells);
+        if (index < 0) index = 0;
+        if (index >= cells) index = cells - 1;
+        if (index >= cells / 2) ++index;   // skip the centre cell
+        dx = index % side - static_cast<std::int32_t>(radius);
+        dy = index / side - static_cast<std::int32_t>(radius);
+    }
 
     struct Outcome
     {
@@ -81,7 +106,7 @@ namespace soulash_plugins::trigger_rules
         static const std::set<std::string> backed = {
             "weapon_class", "shield", "holder_tag", "target_tag", "health_percent", "stamina_percent",
             "target_health_percent", "equipped", "skill_level", "stacker", "party", "companions", "time_of_day",
-            "season", "inventory_count"};
+            "season", "inventory_count", "passive_enabled"};
         return backed;
     }
 
@@ -221,7 +246,7 @@ namespace soulash_plugins::trigger_rules
                             else if (out.delayed.size() < maxCasts)
                             {
                                 out.delayed.push_back({cast.abilityId, trigger.id, mod.mod,
-                                    static_cast<unsigned int>(cast.delayTurns)});
+                                    static_cast<unsigned int>(cast.delayTurns), static_cast<unsigned int>(cast.scatter)});
                             }
                             else
                             {
@@ -231,7 +256,8 @@ namespace soulash_plugins::trigger_rules
                         }
                         if (out.casts.size() < maxCasts)
                         {
-                            out.casts.push_back({cast.abilityId, trigger.id, mod.mod, 0});
+                            out.casts.push_back({cast.abilityId, trigger.id, mod.mod, 0,
+                                static_cast<unsigned int>(cast.scatter)});
                         }
                     }
                 }
@@ -253,6 +279,8 @@ namespace soulash_plugins::trigger_rules
         std::string holderDataId;
         unsigned int turnsLeft = 0;
         double expiresAt = -1.0;
+        unsigned int scatter = 0;
+        StormCentre centre;   // fixed when the cast was scheduled
     };
 
     // Turns a delayed cast may run late before it is dropped. A holder ticks

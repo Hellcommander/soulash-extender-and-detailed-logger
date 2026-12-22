@@ -433,6 +433,48 @@ namespace
         return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
     }
 
+    // Update-mode streams can read before writing. Give them the visible
+    // contents on their first open without writing through to either source.
+    // Publish the complete copy atomically so parallel opens cannot see it
+    // halfway through or overwrite an existing editor save.
+    bool SeedEditorFile(const wchar_t* path, const std::wstring& destination)
+    {
+        const DWORD attributes = GetFileAttributesW(destination.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES) return true;
+        if (!IsNotFound(GetLastError())) return false;
+
+        const std::wstring variant = ReadTarget(path, "seeding editor copy from");
+        const wchar_t* source = variant.empty() ? path : variant.c_str();
+        EnsureParentFolders(destination);
+        static volatile LONG serial = 0;
+        const std::wstring temporary = destination + L".variants-" + std::to_wstring(GetCurrentProcessId())
+            + L"-" + std::to_wstring(InterlockedIncrement(&serial)) + L".tmp";
+        BOOL copied = CopyFileW(source, temporary.c_str(), TRUE);
+        if (!copied && !variant.empty() && IsNotFound(GetLastError()))
+        {
+            copied = CopyFileW(path, temporary.c_str(), TRUE);
+        }
+        if (!copied)
+        {
+            const DWORD error = GetLastError();
+            if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)
+            {
+                DeleteFileW(temporary.c_str());
+            }
+            // An absent original is valid for append and OPEN_ALWAYS. Let
+            // the original API enforce whether this open can create a file.
+            if (IsNotFound(error)) return true;
+            SetLastError(error);
+            return false;
+        }
+        if (MoveFileExW(temporary.c_str(), destination.c_str(), 0)) return true;
+        const DWORD error = GetLastError();
+        DeleteFileW(temporary.c_str());
+        if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS) return true;
+        SetLastError(error);
+        return false;
+    }
+
     // ---- hooks: UCRT ------------------------------------------------------------
     FILE* __cdecl HookWfsopen(const wchar_t* path, const wchar_t* mode, int share)
     {
@@ -458,6 +500,11 @@ namespace
         }
         if (decision.action == vx::Action::Quarantine)
         {
+            if (vx::FopenPreservesContents(mode) && !SeedEditorFile(path, decision.path))
+            {
+                errno = EACCES;
+                return nullptr;
+            }
             EnsureParentFolders(decision.path);
             return g_wfsopen(decision.path.c_str(), mode, share);
         }
@@ -493,6 +540,11 @@ namespace
         }
         if (decision.action == vx::Action::Quarantine)
         {
+            if (vx::FopenPreservesContents(wideMode) && !SeedEditorFile(widePath.c_str(), decision.path))
+            {
+                errno = EACCES;
+                return nullptr;
+            }
             EnsureParentFolders(decision.path);
             return g_wfsopen(decision.path.c_str(), wideMode.c_str(), share);
         }
@@ -558,6 +610,10 @@ namespace
         }
         if (decision.action == vx::Action::Quarantine)
         {
+            if (vx::CreateFilePreservesContents(disposition) && !SeedEditorFile(path, decision.path))
+            {
+                return INVALID_HANDLE_VALUE;
+            }
             if (disposition == CREATE_NEW || disposition == CREATE_ALWAYS || disposition == OPEN_ALWAYS)
             {
                 EnsureParentFolders(decision.path);

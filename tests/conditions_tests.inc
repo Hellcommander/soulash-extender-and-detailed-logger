@@ -49,6 +49,7 @@ int RunConditionsTests(const wchar_t* examplePath)
     full.stackers = std::map<std::string, double>{{"burn", 3}};
     full.inventory = std::map<std::string, double>{{"rune_charge", 2}};
     full.skills = std::map<std::string, double>{{"runic", 12}};
+    full.disabledPassives = std::set<std::string>{"runic_off"};
     EquippedItem sword;
     sword.item = "iron_sword";
     sword.itemType = "Weapon";
@@ -94,6 +95,7 @@ int RunConditionsTests(const wchar_t* examplePath)
         {"{\"season\":\"winter\"}", Tri::True}, {"{\"biome\":[\"Desert\"]}", Tri::False},
         {"{\"in_combat\":true}", Tri::True}, {"{\"in_settlement\":true}", Tri::False},
         {"{\"companions\":{\"min\":2,\"max\":3}}", Tri::True},
+        {"{\"passive_enabled\":\"runic_on\"}", Tri::True}, {"{\"passive_enabled\":\"runic_off\"}", Tri::False},
     };
     for (const Row& row : rows)
     {
@@ -107,6 +109,8 @@ int RunConditionsTests(const wchar_t* examplePath)
     Check(evaluate("{\"moon_phase\":\"full\"}", full) == Tri::Unknown, "unknown predicate is unknown");
     Check(evaluate("{\"health_percent\":{}}", full) == Tri::Unknown, "empty range is unknown");
     Check(evaluate("{\"weapon_class\":5}", full) == Tri::Unknown, "wrong argument type is unknown");
+    Check(evaluate("{\"passive_enabled\":[\"a\"]}", full) == Tri::Unknown, "passive_enabled takes one id");
+    Check(evaluate("{\"passive_enabled\":\"\"}", full) == Tri::Unknown, "passive_enabled needs an id");
     Check(evaluate("{\"equipped\":{\"slot\":\"right_hand\"}}", full) == Tri::Unknown,
         "equipped without a selector is unknown");
     Check(evaluate("{\"equipped\":{\"slot\":\"right_hand\",\"empty\":true,\"item\":\"x\"}}", full) == Tri::Unknown,

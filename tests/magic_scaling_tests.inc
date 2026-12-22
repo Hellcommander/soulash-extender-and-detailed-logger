@@ -212,4 +212,27 @@ void TestMagicScalingRules()
 
     Check(ms::ScaledStat(true, 12, 30) == 30 && ms::ScaledStat(false, 12, 30) == 12,
         "magic scaling: active uses Magic Power, log keeps Strength");
+
+    ms::CollisionRule collision;
+    Check(ms::ParseCollisionRule(R"({"spec":1,"stacker":"momentum","bonus_per_stack":0.05,"max_stacks":6})", collision, error),
+        "collision rule accepts Momentum setup");
+    Check(ms::ScaleCollisionDamage(20.0f, ms::CollisionBonus(collision, 0)) == 20.0f
+        && ms::ScaleCollisionDamage(20.0f, ms::CollisionBonus(collision, 2)) == 22.0f
+        && ms::ScaleCollisionDamage(20.0f, ms::CollisionBonus(collision, 99)) == 26.0f
+        && ms::ScaleCollisionDamage(0.0f, ms::CollisionBonus(collision, 6)) == 0.0f,
+        "collision damage scales per target stack, caps at six, and preserves zero");
+    Check(!ms::ParseCollisionRule(R"({"spec":1,"stacker":"momentum","bonus_per_stack":0.05,"max_stacks":2.5})", collision, error),
+        "collision rules reject a fractional stack cap");
+    std::vector<ms::SummonPowerRule> summons;
+    Check(ms::ParseSummonPowerRules(
+              R"({"spec":1,"rules":[{"passive":"brood","holder_tags":["5"],"summons":{"wisp":10,"golem":5}}]})",
+              summons, error)
+        && summons.size() == 1 && summons[0].passive == "brood"
+        && ms::SummonPowerBonus(summons[0].summons, {{"wisp", 2}, {"golem", 1}, {"unrelated", 50}}) == 25
+        && ms::SummonPowerBonus(summons[0].summons, {{"wisp", 1}}) == 10
+        && ms::SummonPowerBonus(summons[0].summons, {}) == 0,
+        "summon power uses live counts from matching entity ids");
+    Check(!ms::ParseSummonPowerRules(
+              R"({"spec":1,"rules":[{"passive":"brood","holder_tags":["5"],"summons":{"wisp":1.5}}]})",
+              summons, error), "summon power rejects fractional Magic Power");
 }

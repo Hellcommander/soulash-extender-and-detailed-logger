@@ -89,6 +89,7 @@ namespace soulash::effects
     {
         std::string abilityId;
         int delayTurns = 0;
+        int scatter = 0;   // cast `scatter`: aim at a random tile this many tiles around the storm centre (0 = normal aim)
     };
 
     struct Unresolved

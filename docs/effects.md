@@ -212,6 +212,7 @@ Exactly one key per node (as in conditions). Leaves:
 | `transform` | `entity` | `effects_keys.transform` |
 | `aura` | `ability` | `effects_keys.aura` |
 | `cast` | `spell` (spell or ability id), `chance`, `delay`, `when` | passive `trigger_ability_on_cast` row; `delay`/`when` as the combinators below |
+| `cast` with `scatter` / `count` | `scatter` 1..8: aim at a random tile within that many tiles (Chebyshev, never the centre) of the **storm centre**: the area the triggering `cast` event's ability was aimed at, else the event's other entity, else the holder. Delayed casts keep the centre fixed when they were scheduled. `count` 1..16: that many copies (each scattered on its own); all casts of one event still obey `MaxCastsPerEvent` | **evaluator only**, `Triggers` plugin (put it under a `delay`, `0` = at once); needs the queued-ability consumer hook. Example: Cinderstorm's Ionic Thunderstorm bolts |
 | `teleport` | `"target"` | **evaluator** (impossible natively) |
 | `grant_xp` | n | **evaluator** (impossible natively) |
 

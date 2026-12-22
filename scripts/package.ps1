@@ -8,24 +8,27 @@
   empty SoulashExtender\Plugins and SoulashExtender\Scripts folders,
   THIRD_PARTY_NOTICES.txt (Lua's MIT notice, required for binaries),
   check-install.ps1, INSTALL.txt and SHA256SUMS.txt. Build first
-  (scripts\build.ps1), or let this script do it.
+  (scripts\build.ps1), or let this script do it. -IncludePlugins adds the
+  built runtime plugin DLLs and their INI templates.
 
 .EXAMPLE
   .\scripts\package.ps1 -OutputDirectory D:\SoulashExtenderPackage
 #>
 param(
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    [string]$BuildDirectory,
+    [switch]$IncludePlugins
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$buildDirectory = Join-Path $repoRoot '.build'
-if (-not $OutputDirectory) { $OutputDirectory = Join-Path $buildDirectory 'dist' }
+if (-not $BuildDirectory) { $BuildDirectory = Join-Path $repoRoot '.build' }
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $BuildDirectory 'dist' }
 
-$proxySource = Join-Path $buildDirectory 'BugSplat64.dll'
+$proxySource = Join-Path $BuildDirectory 'BugSplat64.dll'
 if (-not (Test-Path -LiteralPath $proxySource)) {
     # -GameDir '' : build only; packaging never deploys to or edits the game folder.
-    & (Join-Path $PSScriptRoot 'build.ps1') -GameDir ''
+    & (Join-Path $PSScriptRoot 'build.ps1') -GameDir '' -BuildDirectory $BuildDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 }
 
@@ -36,6 +39,14 @@ foreach ($name in 'SoulashExtender\Plugins', 'SoulashExtender\Scripts') {
 
 $dllPath = Join-Path $OutputDirectory 'BugSplat64.dll'
 Copy-Item -LiteralPath $proxySource -Destination $dllPath -Force
+$pluginFiles = @()
+if ($IncludePlugins) {
+    $builtPlugins = Join-Path $BuildDirectory 'plugins'
+    $pluginFiles = @(Get-ChildItem -LiteralPath $builtPlugins -File | Where-Object { $_.Extension -in '.dll', '.ini' })
+    foreach ($plugin in $pluginFiles) {
+        Copy-Item -LiteralPath $plugin.FullName -Destination (Join-Path $OutputDirectory "SoulashExtender\Plugins\$($plugin.Name)") -Force
+    }
+}
 foreach ($tool in 'check-install.ps1', 'plugin-hashes.ps1', 'plugin-pins.ps1', 'PluginHashes.cmd') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $tool) -Destination (Join-Path $OutputDirectory $tool) -Force
 }
@@ -131,6 +142,11 @@ $sums = foreach ($name in 'BugSplat64.dll', 'check-install.ps1', 'plugin-hashes.
         'SoulashExtender.ini', 'INSTALL.txt', 'THIRD_PARTY_NOTICES.txt') {
     $file = Join-Path $OutputDirectory $name
     '{0} *{1}' -f (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant(), $name
+}
+foreach ($plugin in $pluginFiles) {
+    $name = "SoulashExtender\Plugins\$($plugin.Name)"
+    $file = Join-Path $OutputDirectory $name
+    $sums += '{0} *{1}' -f (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant(), $name
 }
 [System.IO.File]::WriteAllLines((Join-Path $OutputDirectory 'SHA256SUMS.txt'), $sums, [System.Text.Encoding]::ASCII)
 
