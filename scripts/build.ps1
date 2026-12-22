@@ -4,16 +4,21 @@
 # .build\plugins are copied, only into that one subfolder; nothing else in the
 # game folder is read or written. Pass -GameDir '' to skip the copy.
 param(
-    [string]$GameDir = $(if ($env:SOULASH2_GAME_DIR) { $env:SOULASH2_GAME_DIR } else { 'D:\games\Steam\steamapps\common\Soulash 2' })
+    [string]$GameDir = $(if ($env:SOULASH2_GAME_DIR) { $env:SOULASH2_GAME_DIR } else { 'D:\games\Steam\steamapps\common\Soulash 2' }),
+    [string]$BuildDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$outputDirectory = Join-Path $repoRoot '.build'
+$outputDirectory = if ($BuildDirectory) {
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildDirectory)
+} else {
+    Join-Path $repoRoot '.build'
+}
 New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
 
-foreach ($tool in @('cl.exe', 'link.exe', 'dumpbin.exe')) {
+foreach ($tool in @('cl.exe', 'link.exe', 'dumpbin.exe', 'ml64.exe')) {
     if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
         throw "$tool was not found on PATH. Run this script from an x64 Visual Studio developer prompt."
     }
@@ -158,6 +163,76 @@ $testBotExports = & dumpbin.exe /nologo /exports $testBotPath
 if ($LASTEXITCODE -ne 0 -or ($testBotExports -join "`n") -notmatch 'SoulashExtenderPluginLoad') {
     throw 'TestBot.dll does not export SoulashExtenderPluginLoad.'
 }
+$triggersPath = Join-Path $realPluginDirectory 'Triggers.dll'
+& cl.exe /nologo /std:c++17 /EHsc /W4 /WX /LD /I $includeDirectory /I $sourceDirectory `
+    "/Fo$objectDirectory" `
+    (Join-Path $repoRoot 'plugins\triggers\triggers.cpp') `
+    (Join-Path $sourceDirectory 'conditions.cpp') `
+    (Join-Path $sourceDirectory 'effects.cpp') `
+    /Fe:$triggersPath
+if ($LASTEXITCODE -ne 0) { throw 'Building the triggers plugin failed.' }
+$triggersExports = & dumpbin.exe /nologo /exports $triggersPath
+if ($LASTEXITCODE -ne 0 -or ($triggersExports -join "`n") -notmatch 'SoulashExtenderPluginLoad') {
+    throw 'Triggers.dll does not export SoulashExtenderPluginLoad.'
+}
+$variantsPath = Join-Path $realPluginDirectory 'Variants.dll'
+& cl.exe /nologo /std:c++17 /EHsc /W4 /WX /LD /I $includeDirectory `
+    "/Fo$objectDirectory" `
+    (Join-Path $repoRoot 'plugins\variants\variants.cpp') `
+    /Fe:$variantsPath
+if ($LASTEXITCODE -ne 0) { throw 'Building the variants plugin failed.' }
+$variantsExports = & dumpbin.exe /nologo /exports $variantsPath
+if ($LASTEXITCODE -ne 0 -or ($variantsExports -join "`n") -notmatch 'SoulashExtenderPluginLoad') {
+    throw 'Variants.dll does not export SoulashExtenderPluginLoad.'
+}
+$magicScalingPath = Join-Path $realPluginDirectory 'MagicScaling.dll'
+$collisionObject = Join-Path $objectDirectory 'knockback_collision.obj'
+& ml64.exe /nologo /c "/Fo$collisionObject" (Join-Path $repoRoot 'plugins\magic_scaling\collision.asm')
+if ($LASTEXITCODE -ne 0) { throw 'Assembling the knockback collision bridge failed.' }
+& cl.exe /nologo /std:c++17 /EHsc /W4 /WX /LD /I $includeDirectory /I $sourceDirectory `
+    "/Fo$objectDirectory" `
+    (Join-Path $repoRoot 'plugins\magic_scaling\magic_scaling.cpp') `
+    (Join-Path $sourceDirectory 'conditions.cpp') `
+    $collisionObject `
+    /Fe:$magicScalingPath
+if ($LASTEXITCODE -ne 0) { throw 'Building the magic scaling plugin failed.' }
+$magicScalingExports = & dumpbin.exe /nologo /exports $magicScalingPath
+if ($LASTEXITCODE -ne 0 -or ($magicScalingExports -join "`n") -notmatch 'SoulashExtenderPluginLoad') {
+    throw 'MagicScaling.dll does not export SoulashExtenderPluginLoad.'
+}
+$abilityPassivesPath = Join-Path $realPluginDirectory 'AbilityPassives.dll'
+& cl.exe /nologo /std:c++17 /EHsc /W4 /WX /LD /I $includeDirectory /I $sourceDirectory `
+    "/Fo$objectDirectory" `
+    (Join-Path $repoRoot 'plugins\ability_passives\ability_passives.cpp') `
+    (Join-Path $sourceDirectory 'conditions.cpp') `
+    /Fe:$abilityPassivesPath
+if ($LASTEXITCODE -ne 0) { throw 'Building the ability passives plugin failed.' }
+$abilityPassivesExports = & dumpbin.exe /nologo /exports $abilityPassivesPath
+if ($LASTEXITCODE -ne 0 -or ($abilityPassivesExports -join "`n") -notmatch 'SoulashExtenderPluginLoad') {
+    throw 'AbilityPassives.dll does not export SoulashExtenderPluginLoad.'
+}
+$effectValuesPath = Join-Path $realPluginDirectory 'EffectValues.dll'
+& cl.exe /nologo /std:c++17 /EHsc /W4 /WX /LD /I $includeDirectory /I $sourceDirectory `
+    "/Fo$objectDirectory" `
+    (Join-Path $repoRoot 'plugins\effect_values\effect_values.cpp') `
+    (Join-Path $sourceDirectory 'conditions.cpp') `
+    /Fe:$effectValuesPath
+if ($LASTEXITCODE -ne 0) { throw 'Building the effect values plugin failed.' }
+$effectValuesExports = & dumpbin.exe /nologo /exports $effectValuesPath
+if ($LASTEXITCODE -ne 0 -or ($effectValuesExports -join "`n") -notmatch 'SoulashExtenderPluginLoad') {
+    throw 'EffectValues.dll does not export SoulashExtenderPluginLoad.'
+}
+$extraEffectsPath = Join-Path $realPluginDirectory 'ExtraEffects.dll'
+& cl.exe /nologo /std:c++17 /EHsc /W4 /WX /LD /I $includeDirectory /I $sourceDirectory `
+    "/Fo$objectDirectory" `
+    (Join-Path $repoRoot 'plugins\extra_effects\extra_effects.cpp') `
+    (Join-Path $sourceDirectory 'conditions.cpp') `
+    /Fe:$extraEffectsPath
+if ($LASTEXITCODE -ne 0) { throw 'Building the extra effects plugin failed.' }
+$extraEffectsExports = & dumpbin.exe /nologo /exports $extraEffectsPath
+if ($LASTEXITCODE -ne 0 -or ($extraEffectsExports -join "`n") -notmatch 'SoulashExtenderPluginLoad') {
+    throw 'ExtraEffects.dll does not export SoulashExtenderPluginLoad.'
+}
 # INI templates ship next to the DLLs; an existing INI at the destination is kept.
 Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\ability_bar_wheel\AbilityBarWheel.ini') `
     -Destination (Join-Path $realPluginDirectory 'AbilityBarWheel.ini') -Force
@@ -165,6 +240,18 @@ Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\test_bot\TestBot.ini') `
     -Destination (Join-Path $realPluginDirectory 'TestBot.ini') -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\test_bot\TestBot.script') `
     -Destination (Join-Path $realPluginDirectory 'TestBot.script') -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\triggers\Triggers.ini') `
+    -Destination (Join-Path $realPluginDirectory 'Triggers.ini') -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\variants\Variants.ini') `
+    -Destination (Join-Path $realPluginDirectory 'Variants.ini') -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\magic_scaling\MagicScaling.ini') `
+    -Destination (Join-Path $realPluginDirectory 'MagicScaling.ini') -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\ability_passives\AbilityPassives.ini') `
+    -Destination (Join-Path $realPluginDirectory 'AbilityPassives.ini') -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\effect_values\EffectValues.ini') `
+    -Destination (Join-Path $realPluginDirectory 'EffectValues.ini') -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot 'plugins\extra_effects\ExtraEffects.ini') `
+    -Destination (Join-Path $realPluginDirectory 'ExtraEffects.ini') -Force
 
 # Deploy the real plugins into the game's SoulashExtender\Plugins folder.
 if ($GameDir) {

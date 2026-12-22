@@ -89,6 +89,7 @@ namespace soulash::effects
     {
         std::string abilityId;
         int delayTurns = 0;
+        int scatter = 0;   // cast `scatter`: aim at a random tile this many tiles around the storm centre (0 = normal aim)
     };
 
     struct Unresolved
@@ -101,6 +102,8 @@ namespace soulash::effects
     {
         std::vector<Cast> casts;
         std::vector<Unresolved> unresolved;
+        bool chanceFailed = false;   // the trigger's own `chance` roll failed: nothing to do, not an error
+        bool conditionFailed = false;  // the trigger's own `when` is false: nothing to do, not an error
     };
 
     // Uniform random number in [0, 1).

@@ -93,7 +93,7 @@
         "chance": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
         "repeat": { "type": "integer", "minimum": 1, "maximum": 32 },
         "every": { "type": "integer", "minimum": 1, "maximum": 1000 },
-        "delay": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "delay": { "type": "integer", "minimum": 0, "maximum": 1000 },
         "when": { "$ref": "skill-conditions.schema.json#/$defs/expr" },
         "on_unavailable": { "enum": ["inactive", "active"] },
         "choose": {

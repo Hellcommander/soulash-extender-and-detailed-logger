@@ -49,6 +49,7 @@ int RunConditionsTests(const wchar_t* examplePath)
     full.stackers = std::map<std::string, double>{{"burn", 3}};
     full.inventory = std::map<std::string, double>{{"rune_charge", 2}};
     full.skills = std::map<std::string, double>{{"runic", 12}};
+    full.disabledPassives = std::set<std::string>{"runic_off"};
     EquippedItem sword;
     sword.item = "iron_sword";
     sword.itemType = "Weapon";
@@ -94,6 +95,7 @@ int RunConditionsTests(const wchar_t* examplePath)
         {"{\"season\":\"winter\"}", Tri::True}, {"{\"biome\":[\"Desert\"]}", Tri::False},
         {"{\"in_combat\":true}", Tri::True}, {"{\"in_settlement\":true}", Tri::False},
         {"{\"companions\":{\"min\":2,\"max\":3}}", Tri::True},
+        {"{\"passive_enabled\":\"runic_on\"}", Tri::True}, {"{\"passive_enabled\":\"runic_off\"}", Tri::False},
     };
     for (const Row& row : rows)
     {
@@ -107,10 +109,28 @@ int RunConditionsTests(const wchar_t* examplePath)
     Check(evaluate("{\"moon_phase\":\"full\"}", full) == Tri::Unknown, "unknown predicate is unknown");
     Check(evaluate("{\"health_percent\":{}}", full) == Tri::Unknown, "empty range is unknown");
     Check(evaluate("{\"weapon_class\":5}", full) == Tri::Unknown, "wrong argument type is unknown");
+    Check(evaluate("{\"passive_enabled\":[\"a\"]}", full) == Tri::Unknown, "passive_enabled takes one id");
+    Check(evaluate("{\"passive_enabled\":\"\"}", full) == Tri::Unknown, "passive_enabled needs an id");
     Check(evaluate("{\"equipped\":{\"slot\":\"right_hand\"}}", full) == Tri::Unknown,
         "equipped without a selector is unknown");
     Check(evaluate("{\"equipped\":{\"slot\":\"right_hand\",\"empty\":true,\"item\":\"x\"}}", full) == Tri::Unknown,
         "equipped with two selectors is unknown");
+    {
+        // The live registry knows a slot is filled and the item's type, but not
+        // the item's data id: identity questions are unknown, the rest answer.
+        Snapshot live = full;
+        EquippedItem anonymous;
+        anonymous.itemType = "Shield";
+        live.equipped = std::map<std::string, EquippedItem>{{"left_hand", anonymous}};
+        Check(evaluate("{\"equipped\":{\"slot\":\"left_hand\",\"item\":\"x\"}}", live) == Tri::Unknown,
+            "equipped item id without a known id is unknown");
+        Check(evaluate("{\"equipped\":{\"slot\":\"left_hand\",\"item_tag\":\"x\"}}", live) == Tri::Unknown,
+            "equipped item tag without a known id is unknown");
+        Check(evaluate("{\"equipped\":{\"slot\":\"left_hand\",\"item_type\":\"shield\"}}", live) == Tri::True,
+            "equipped item type still answers");
+        Check(evaluate("{\"equipped\":{\"slot\":\"left_hand\",\"empty\":false}}", live) == Tri::True,
+            "equipped empty still answers");
+    }
 
     // ---- Three-valued logic ----------------------------------------------
     Snapshot partial;
@@ -221,8 +241,24 @@ int RunConditionsTests(const wchar_t* examplePath)
                 "a trigger that opted into on_unavailable=active fires without state");
         }
         const std::string head = "{\"spec\":1,\"triggers\":[";
-        Check(rejects(head + "{\"id\":\"a\",\"on\":{\"kill\":true},\"cast\":\"C\",\"when\":{\"in_combat\":true}}]}",
+        Check(rejects(head + "{\"id\":\"a\",\"on\":{\"explode\":true},\"cast\":\"C\",\"when\":{\"in_combat\":true}}]}",
             "'on' must be"), "unsupported trigger event");
+        Check(rejects(head + "{\"id\":\"a\",\"on\":{\"turn\":1},\"cast\":\"C\",\"when\":{\"in_combat\":true}}]}",
+            "'on' must be"), "plugin-only trigger event must be true");
+        {
+            ConditionSet events;
+            std::string eventsError;
+            Check(events.Load(head + "{\"id\":\"a\",\"on\":{\"kill\":true},\"cast\":\"C\",\"when\":{\"in_combat\":true}},"
+                                  "{\"id\":\"b\",\"on\":{\"turn\":true},\"cast\":\"D\",\"when\":{\"in_combat\":true}},"
+                                  "{\"id\":\"c\",\"on\":{\"damaged\":true},\"cast\":\"E\",\"when\":{\"in_combat\":true}},"
+                                  "{\"id\":\"d\",\"on\":{\"dodge\":true},\"cast\":\"F\",\"when\":{\"in_combat\":true}},"
+                                  "{\"id\":\"e\",\"on\":{\"block\":true},\"cast\":\"G\",\"when\":{\"in_combat\":true}},"
+                                  "{\"id\":\"f\",\"on\":{\"crit\":true},\"cast\":\"H\",\"when\":{\"in_combat\":true}}]}",
+                      eventsError)
+                    && events.Triggers().size() == 6 && events.Triggers()[0].onKind == "kill"
+                    && events.Triggers()[1].onKind == "turn" && events.Triggers()[5].onKind == "crit",
+                "plugin-only trigger events load with their kind");
+        }
         Check(rejects(head + "{\"id\":\"a\",\"on\":{\"attack\":true},\"when\":{\"in_combat\":true}}]}",
             "needs id, on, cast and when"), "trigger without a cast");
         Check(rejects(head + "{\"id\":\"a\",\"on\":{\"attack\":true},\"cast\":\"C\"}]}",

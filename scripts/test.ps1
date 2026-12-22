@@ -36,6 +36,8 @@ if ($python) {
     foreach ($expected in 'abilities\arendeth_runic_magic_Entropy_Surge__1_1.json', 'generated_passives.json', 'generated_milestones.json', 'generated_conditions.json', 'effects_report.json') {
         if (-not (Test-Path -LiteralPath (Join-Path $effectsEmitDirectory $expected))) { throw "Effects compiler did not emit $expected." }
     }
+    & $python.Source -I (Join-Path $repoRoot 'tools\mod_lint.py') --self-test
+    if ($LASTEXITCODE -ne 0) { throw 'Mod lint self-test failed.' }
 }
 else {
     Write-Output 'SKIP: python not found; skill-conditions validator not run.'
@@ -252,7 +254,7 @@ finally {
 
 $distDirectory = Join-Path $outputDirectory ("dist-" + [guid]::NewGuid().ToString('N'))
 & (Join-Path $PSScriptRoot 'package.ps1') -OutputDirectory $distDirectory | Out-Null
-foreach ($expected in 'BugSplat64.dll', 'SoulashExtender.ini', 'INSTALL.txt', 'SHA256SUMS.txt', 'THIRD_PARTY_NOTICES.txt', 'check-install.ps1', 'SoulashExtender\Plugins', 'SoulashExtender\Scripts') {
+foreach ($expected in 'BugSplat64.dll', 'SoulashExtender.ini', 'INSTALL.txt', 'SHA256SUMS.txt', 'THIRD_PARTY_NOTICES.txt', 'check-install.ps1', 'plugin-hashes.ps1', 'plugin-pins.ps1', 'PluginHashes.cmd', 'SoulashExtender\Plugins', 'SoulashExtender\Scripts') {
     if (-not (Test-Path -LiteralPath (Join-Path $distDirectory $expected))) { throw "Package is missing $expected." }
 }
 $packagedIni = Get-Content -LiteralPath (Join-Path $distDirectory 'SoulashExtender.ini') -Raw

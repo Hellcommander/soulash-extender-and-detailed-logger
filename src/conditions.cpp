@@ -397,14 +397,22 @@ namespace soulash::conditions
             hi = INFINITY;
             if (range.type != Json::Type::Object) return false;
             bool bounded = false;
+            bool hasMin = false;
+            bool hasMax = false;
             for (const auto& [key, value] : range.members)
             {
-                if ((key == "min" || key == "max") && value.type == Json::Type::Number)
+                if (key == "min" || key == "max")
                 {
+                    // A malformed bound is unknown, not silently ignored.
+                    if (value.type != Json::Type::Number) return false;
                     (key == "min" ? lo : hi) = value.number;
+                    (key == "min" ? hasMin : hasMax) = true;
                     bounded = true;
                 }
             }
+            // An explicitly inverted range is malformed (a default minimum
+            // above a lone max is the caller's to resolve).
+            if (hasMin && hasMax && lo > hi) return false;
             return !requireBound || bounded;
         }
 
@@ -454,17 +462,21 @@ namespace soulash::conditions
                 {
                     return FromBool(empty == value.boolean);
                 }
-                if (empty || value.type != Json::Type::String)
-                {
-                    return value.type == Json::Type::String ? Tri::False : Tri::Unknown;
-                }
+                const bool knownSelector = key == "item" || key == "item_type" || key == "item_tag";
+                if (!knownSelector || value.type != Json::Type::String) return Tri::Unknown;
+                if (empty) return Tri::False;
+                // A state source that knows the slot is filled but not which
+                // data id fills it (the live game registry today) leaves `item`
+                // empty: identity questions are then unknown, not false.
+                if ((key == "item" || key == "item_tag") && found->second.item.empty()) return Tri::Unknown;
                 if (key == "item") return FromBool(found->second.item == value.text);
                 if (key == "item_type") return FromBool(Lower(found->second.itemType) == Lower(value.text));
                 if (key == "item_tag")
                 {
+                    const std::string wanted = Lower(value.text);
                     for (const std::string& tag : found->second.itemTags)
                     {
-                        if (tag == value.text) return Tri::True;
+                        if (Lower(tag) == wanted) return Tri::True;
                     }
                     return Tri::False;
                 }
@@ -508,6 +520,16 @@ namespace soulash::conditions
                 return FromBool(s.inSettlement.value == args.boolean);
             }
             if (name == "companions") return InRange(args, s.companions);
+            if (name == "passive_enabled")
+            {
+                // True unless the holder turned the passive off on the Skills
+                // screen (0.10.7+). Does not ask whether the holder has it.
+                if (args.type != Json::Type::String || args.text.empty() || !s.disabledPassives.has)
+                {
+                    return Tri::Unknown;
+                }
+                return FromBool(s.disabledPassives.value.count(args.text) == 0);
+            }
             return Tri::Unknown; // unsupported predicate
         }
     }
@@ -685,13 +707,17 @@ namespace soulash::conditions
                 trigger.onKind = "cast";
                 trigger.onAbility = onValue.text;
             }
-            else if (onKey == "attack" && onValue.type == Json::Type::Bool && onValue.boolean)
+            else if ((onKey == "attack" || onKey == "kill" || onKey == "turn" || onKey == "damaged" || onKey == "dodge"
+                         || onKey == "block" || onKey == "crit")
+                && onValue.type == Json::Type::Bool && onValue.boolean)
             {
-                trigger.onKind = "attack";
+                // attack compiles to the engine's on_attack_cast; the other
+                // events exist only with the extender's Triggers plugin.
+                trigger.onKind = onKey;
             }
             else
             {
-                error = "trigger 'on' must be {cast: <ability id>} or {attack: true}";
+                error = "trigger 'on' must be {cast: <ability id>} or one of attack/kill/turn/damaged/dodge/block/crit: true";
                 return false;
             }
             trigger.castAbility = cast->text;
@@ -743,7 +769,7 @@ namespace soulash::conditions
             "weapon_class", "shield", "holder_tag", "target_tag", "party", "health_percent",
             "stamina_percent", "target_health_percent", "stacker", "equipped", "inventory_count",
             "skill_level", "time_of_day", "season", "biome", "in_combat", "in_settlement",
-            "companions"};
+            "companions", "passive_enabled"};
         return supported;
     }
 

@@ -251,9 +251,17 @@ def _check_leaf(name, args, where, report):
     if name == "aura":
         return _check_object(args, where, report, ("ability",)) and _check_id(args["ability"], where, report, "ability")
     if name == "cast":
-        if not _check_object(args, where, report, ("spell",), ("chance", "delay", "when")):
+        if not _check_object(args, where, report, ("spell",), ("chance", "delay", "when", "scatter", "count")):
             return False
         ok = _check_id(args["spell"], where, report, "spell")
+        if "scatter" in args and (not isinstance(args["scatter"], int) or isinstance(args["scatter"], bool)
+                                  or not 1 <= args["scatter"] <= 8):
+            report.error(where, "scatter must be an integer 1..8 (tiles around the storm centre)")
+            ok = False
+        if "count" in args and (not isinstance(args["count"], int) or isinstance(args["count"], bool)
+                                or not 1 <= args["count"] <= 16):
+            report.error(where, "count must be an integer 1..16")
+            ok = False
         if "chance" in args and (not is_number(args["chance"]) or not 0 < args["chance"] <= 1):
             report.error(where, "chance must be above 0 and at most 1")
             ok = False
@@ -333,8 +341,10 @@ def build_node(expr, path, where, depth, state, report):
                     return None
                 node.every = every
         elif head == "delay":
-            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 1000:
-                report.error(where, "delay must be an integer 1..1000 (turns)")
+            # 0 = at once, but cast by the extender (the subtree stays
+            # evaluator-owned, so no compiled passive fires it as well).
+            if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 1000:
+                report.error(where, "delay must be an integer 0..1000 (turns)")
                 return None
             node.delay = value
         else:
@@ -567,6 +577,15 @@ class Group:
             self.duration = duration
         self.leaves.append(leaf)
         self.self_target = self.self_target and leaf in SELF_LEAVES
+
+
+RESERVED_FILE_CHARACTERS = '/:*?<>|"' + chr(92) + chr(0)   # chr(92) is the backslash
+
+
+def safe_file_id(value):
+    """Generated ability ids name files under abilities/: no separators or
+    reserved characters, and no leading '.' (so never '.' or '..')."""
+    return bool(value) and not value.startswith(".") and not any(c in value for c in RESERVED_FILE_CHARACTERS)
 
 
 class SpellCompiler:
@@ -833,6 +852,8 @@ def compile_trigger(document, trigger, index, report, local_spells, node):
     event_name = next(iter(event))
     pseudo = {"ability": "%s_ext_trigger_%s" % (document["mod"], trigger["id"]),
               "name": "Trigger %s" % trigger["id"], "target": "self", "__event": event}
+    if "level" in trigger:
+        pseudo["level"] = trigger["level"]   # milestone skill level of the generated passives
     compiler = SpellCompiler(document, pseudo, index, report, local_spells)
     compiler.where = "triggers[%d](%s)" % (index, trigger["id"])
     compiler.root_id = pseudo["ability"]
@@ -908,6 +929,10 @@ def validate_spell(spell, index, report, seen_ids, known_targets):
     else:
         if not cond.id_string(spell["ability"], where, report, "ability"):
             return None
+        if not safe_file_id(spell["ability"]):
+            report.error(where, "ability %r cannot be used in a file name (no path separators, no leading '.')"
+                         % spell["ability"])
+            return None
         if known_targets is not None and spell["ability"] not in known_targets["ability"]:
             report.error(where, "no ability %r in the mod to attach to" % spell["ability"])
         where = "%s(%s)" % (where, spell["ability"])
@@ -968,7 +993,8 @@ def validate_trigger(trigger, index, report, seen_ids, known_targets):
     if not isinstance(tid, str) or not re.fullmatch(ID_PATTERN, tid):
         report.error(where, "id must match %s" % ID_PATTERN)
         return None
-    if tid in seen_ids:
+    # Case-insensitive: condition ids are lower-cased (ext_trigger_<id>).
+    if any(tid.lower() == seen.lower() for seen in seen_ids):
         report.error(where, "duplicate id %r" % tid)
         return None
     seen_ids.add(tid)
@@ -1031,6 +1057,8 @@ def validate(document, report, mod_folder=None):
     if not isinstance(triggers, list) or len(triggers) > MAX_SPELLS:
         report.error("file", "triggers must be a list of at most %d" % MAX_SPELLS)
         return [], []
+    if mod_folder:
+        cond.load_mod_tags(mod_folder)
     known_targets = cond.mod_target_ids(mod_folder) if mod_folder else None
     local_spells = {s["id"] for s in spells if isinstance(s, dict) and isinstance(s.get("id"), str)}
 
@@ -1074,6 +1102,15 @@ def validate(document, report, mod_folder=None):
         summary.append({"id": "trigger " + trigger["id"], "kind": "trigger", "nodes": compiler.report_rows})
     for compiler in compilers:
         report.warnings.extend(compiler.warnings)
+    # Generated ids name files (case-insensitive on Windows): a sub-ability such
+    # as m_A__0_0 must not collide with a spell named A__0_0.
+    owners = {}
+    for compiler in compilers:
+        for ability in compiler.abilities:
+            owner = owners.setdefault(ability["id"].lower(), compiler.root_id)
+            if owner != compiler.root_id:
+                report.error("file", "generated ability id %r of %s collides with one generated for %s"
+                             % (ability["id"], compiler.root_id, owner))
     missing = sorted(needed - set(requires))
     if missing:
         report.warn("file", "capabilities/predicates used but not listed in requires: %s" % missing)
@@ -1087,6 +1124,9 @@ def emit(document, compilers, folder):
     count = 0
     for compiler in compilers:
         for ability in compiler.abilities:
+            # Ids become file names: never let one leave the output folder.
+            if not safe_file_id(ability["id"]):
+                raise ValueError("ability id %r cannot be used as a file name" % ability["id"])
             with open(os.path.join(abilities_folder, ability["id"] + ".json"), "w", encoding="utf-8") as handle:
                 json.dump(ability, handle, indent="\t")
                 handle.write("\n")
@@ -1197,7 +1237,8 @@ def self_test():
     check("chance needs do", doc([{"chance": 0.5}]), True, "needs 'do'")
     check("choose weights", doc([{"choose": [{"weight": 0, "do": dmg}]}]), True, "weight must be")
     check("choose bad option key", doc([{"choose": [{"do": dmg, "percent": 5}]}]), True, "unknown keys")
-    check("delay range", doc([{"delay": 0, "do": dmg}]), True, "delay must be")
+    check("delay range", doc([{"delay": -1, "do": dmg}]), True, "delay must be")
+    check("delay 0 is allowed (at once, cast by the extender)", doc([{"delay": 0, "do": dmg}]), False)
     check("repeat range", doc([{"repeat": 99, "do": dmg}]), True, "repeat must be")
     check("when bad predicate", doc([{"when": {"moon": 1}, "do": dmg}]), True, "unknown predicate")
     check("cast ok", doc([{"cast": {"spell": "X", "chance": 0.5, "delay": 2}}]), False)

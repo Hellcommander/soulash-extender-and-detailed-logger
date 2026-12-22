@@ -4,11 +4,14 @@
   python -I tools/validate_conditions.py --self-test
 
 Conditions gate a passive or ability; triggers are conditional triggers (an
-ability fires on a cast or an attack only while a condition holds). --emit
-writes generated_passives.json (one passive per trigger, with the engine's own
-trigger effect and any native restrict_* keys the condition allows) and
-generated_conditions.json (the remaining gating conditions, spec 1) into the
-folder, ready to merge into the mod.
+ability fires on a cast, an attack, a kill, a turn, being damaged, a dodge, a
+block or a critical hit only while a condition holds). --emit writes
+generated_passives.json (one passive per cast / attack trigger, with the
+engine's own trigger effect and any native restrict_* keys the condition
+allows) and generated_conditions.json (the remaining gating conditions, spec 1)
+into the folder, ready to merge into the mod. The other events have no engine
+passive: they fire only through the extender's Triggers plugin
+(docs/triggers.md) and are skipped by --emit.
 
 Checks structure, predicate names and arguments, names against the game's own
 lists, size limits and `requires`. With --mod it also checks that each target
@@ -130,8 +133,44 @@ def p_bool(args, where, report):
     return True
 
 
+# Tags a mod defines in its character.json (`tags[].id`), filled by
+# load_mod_tags when a mod folder is given. The game keeps an entity's tags as
+# the strings its data lists ("5", "38", "<mod>_wild_rift"); the Triggers
+# plugin maps core_2 indices to names and matches every other string as is.
+MOD_TAGS = set()
+MOD_TAG_SHAPE = re.compile(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+")
+
+
+def load_mod_tags(mod_folder):
+    MOD_TAGS.clear()
+    try:
+        document = json.load(open(os.path.join(mod_folder, "character.json"), encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return
+    for tag in document.get("tags", []) if isinstance(document, dict) else []:
+        if isinstance(tag, dict) and isinstance(tag.get("id"), str):
+            MOD_TAGS.add(tag["id"].lower())
+
+
 def p_tag(args, where, report):
-    return name_list(args, TAGS, where, report, "tag") is not None
+    items = args if isinstance(args, list) else [args]
+    if not items or len(items) > MAX_LIST:
+        report.error(where, "tag needs 1..%d names" % MAX_LIST)
+        return False
+    core = {t.lower() for t in TAGS}
+    for item in items:
+        if not isinstance(item, str) or len(item) > MAX_STRING:
+            report.error(where, "tag entries must be strings of at most %d characters" % MAX_STRING)
+            return False
+        name = item.lower()
+        if name in core or name in MOD_TAGS:
+            continue
+        if MOD_TAG_SHAPE.fullmatch(item) and not MOD_TAGS:
+            report.warn(where, "tag %r is not a core_2 tag; assumed to be mod-defined (pass --mod to check it)" % item)
+            continue
+        report.error(where, "unknown tag %r" % item)
+        return False
+    return True
 
 
 def p_party(args, where, report):
@@ -196,6 +235,11 @@ def p_biome(args, where, report):
     return name_list(args, BIOMES, where, report, "biome") is not None
 
 
+def p_passive_id(args, where, report):
+    """A passive id string (passive ids are case-sensitive in the game)."""
+    return id_string(args, where, report, "passive")
+
+
 PREDICATES = {
     "weapon_class": (p_weapon_class, {"passive", "ability"}),
     "shield": (p_bool, {"passive", "ability"}),
@@ -215,6 +259,7 @@ PREDICATES = {
     "in_combat": (p_bool, set()),
     "in_settlement": (p_bool, set()),
     "companions": (p_count, set()),
+    "passive_enabled": (p_passive_id, set()),
 }
 
 
@@ -279,6 +324,10 @@ def used_predicates(expr, acc):
 
 
 TRIGGER_KEYS = {"id", "on", "cast", "chance", "when", "on_unavailable", "note"}
+# Events a trigger may listen to. cast / attack compile to engine passives; the
+# rest exist only through the extender's Triggers plugin (docs/triggers.md).
+TRIGGER_EVENTS = ["cast", "attack", "kill", "turn", "damaged", "dodge", "block", "crit"]
+NATIVE_EVENTS = ("cast", "attack")
 
 
 def trigger_passive_id(trigger_id):
@@ -301,7 +350,8 @@ def native_keys_for_passive(expr):
             keys["restrict_weapon_type"] = (args if isinstance(args, str) else args[0]).lower()
         elif leaf_name == "holder_tag" and "restrict_tags" not in keys:
             names = args if isinstance(args, list) else [args]
-            ids = [str([t.lower() for t in TAGS].index(n.lower())) for n in names]
+            core = [t.lower() for t in TAGS]
+            ids = [str(core.index(n.lower())) if n.lower() in core else n for n in names]
             keys["restrict_tags"] = ids[0] if len(ids) == 1 else ids
         elif leaf_name == "party" and "apply_mode" not in keys:
             keys["apply_mode"] = "solo_only" if args == "alone" else "party_only"
@@ -315,9 +365,12 @@ def native_keys_for_passive(expr):
 
 
 def compile_trigger(trigger):
-    """Returns (passive, condition-or-None) for a validated trigger."""
+    """Returns (passive, condition-or-None) for a validated trigger; (None, None)
+    for an event only the extender's Triggers plugin can deliver."""
     chance = trigger.get("chance", 1)
     on = trigger["on"]
+    if next(iter(on)) not in NATIVE_EVENTS:
+        return None, None
     if "cast" in on:
         effect = {"effect": "trigger_ability_on_cast", "value": on["cast"],
                   "secondary_value": trigger["cast"], "third_value": chance}
@@ -357,17 +410,22 @@ def validate_trigger(trigger, where, report, seen_ids, known_targets, used):
 
     on = trigger.get("on")
     if (not isinstance(on, dict) or len(on) != 1
-            or next(iter(on)) not in ("cast", "attack")):
-        report.error(where, "on must be {cast: <ability id>} or {attack: true}")
+            or next(iter(on)) not in TRIGGER_EVENTS):
+        report.error(where, "on must be {cast: <ability id>} or {<event>: true} with event one of "
+                     + ", ".join(TRIGGER_EVENTS[1:]))
         return None
-    if "cast" in on:
+    event = next(iter(on))
+    if event == "cast":
         if not id_string(on["cast"], where, report, "on.cast"):
             return None
         if known_targets is not None and on["cast"] not in known_targets["ability"]:
             report.warn(where, "on.cast %r is not an ability of this mod (fine if it is another mod's)" % on["cast"])
-    elif on["attack"] is not True:
-        report.error(where, "on.attack must be true")
+    elif on[event] is not True:
+        report.error(where, "on.%s must be true" % event)
         return None
+    elif event not in NATIVE_EVENTS:
+        report.warn(where, "on.%s fires only with the extender's Triggers plugin (no engine passive exists); "
+                    "--emit generates nothing for it" % event)
     if not id_string(trigger.get("cast"), where, report, "cast"):
         return None
     if known_targets is not None and trigger["cast"] not in known_targets["ability"]:
@@ -413,6 +471,8 @@ def mod_target_ids(mod_folder):
 
 def validate(document, report, mod_folder=None):
     summary = []
+    if mod_folder:
+        load_mod_tags(mod_folder)
     if not isinstance(document, dict):
         report.error("file", "top level must be an object")
         return summary
@@ -502,6 +562,13 @@ def validate(document, report, mod_folder=None):
                                    known_targets, used)
         if checked is not None and not report.errors:
             passive, condition = compile_trigger(checked)
+            if passive is None:
+                leaves = []
+                walk(checked["when"], "x", 1, {"nodes": 0}, Report(), leaves)
+                summary.append({"id": checked["id"], "kind": "trigger", "native": [],
+                                "needs_evaluator": [name for name, _ in leaves], "fully_native": False,
+                                "event": next(iter(checked["on"])), "plugin_only": True})
+                continue
             evaluated = []
             if condition is not None:
                 leaves = []
@@ -522,6 +589,8 @@ def emit(document, folder):
     passives, conditions = [], list(document.get("conditions", []))
     for trigger in document.get("triggers", []):
         passive, condition = compile_trigger(trigger)
+        if passive is None:
+            continue   # plugin-only event: nothing the engine could run
         passives.append(passive)
         if condition is not None:
             conditions.append(condition)
@@ -603,8 +672,16 @@ def self_test():
         check("spec version", {"spec": 2, "conditions": []}, True, "spec must be 1"),
         check("bad on_unavailable", doc({"in_combat": True}, extra={"on_unavailable": "maybe"}), True,
               "on_unavailable"),
+        check("passive_enabled takes a passive id",
+              doc({"passive_enabled": "arendeth_baromancy_turbulence_field"}), False),
+        check("passive_enabled refuses a list",
+              doc({"passive_enabled": ["a", "b"]}), True, "passive"),
         check("holder_tag only for passives is accepted on passives",
               doc({"holder_tag": ["Undead", "Demon"]}), False),
+        check("a mod-defined tag id is accepted (warning only)",
+              doc({"holder_tag": "arendeth_chaos_weaving_wild_rift"}), False),
+        check("a tag that is neither core_2 nor mod-shaped is an error",
+              doc({"holder_tag": "Not A Tag"}), True, "unknown tag"),
     ]
 
     deep = {"in_combat": True}
@@ -654,7 +731,9 @@ def self_test():
         check("valid attack trigger", tdoc(on={"attack": True}), False),
         check("trigger without when", tdoc(when=None) if False else
               {"spec": 1, "triggers": [{"id": "t", "on": {"cast": "A"}, "cast": "B"}]}, True, "missing 'when'"),
-        check("trigger bad on", tdoc(on={"kill": True}), True, "on must be"),
+        check("trigger bad on", tdoc(on={"explode": True}), True, "on must be"),
+        check("trigger plugin-only event", tdoc(on={"kill": True}), False),
+        check("trigger plugin-only event not true", tdoc(on={"turn": 1}), True, "must be true"),
         check("trigger two on keys", tdoc(on={"cast": "A", "attack": True}), True, "on must be"),
         check("trigger attack false", tdoc(on={"attack": False}), True, "must be true"),
         check("trigger chance zero", tdoc(chance=0), True, "chance"),
@@ -695,6 +774,19 @@ def self_test():
     if not any_ok:
         print("FAIL: any must not be hoisted -> %s %s" % (passive, condition))
     results.append(any_ok)
+    passive, condition = compile_trigger({"id": "t4", "on": {"damaged": True}, "cast": "B",
+                                          "when": {"health_percent": {"max": 50}}})
+    plugin_only_ok = passive is None and condition is None
+    if not plugin_only_ok:
+        print("FAIL: plugin-only event must compile to nothing -> %s %s" % (passive, condition))
+    results.append(plugin_only_ok)
+    report = Report()
+    summary = validate(tdoc(on={"turn": True}), report)
+    turn_ok = (not report.errors and summary and summary[0].get("plugin_only") is True
+               and summary[0]["event"] == "turn" and summary[0]["needs_evaluator"] == ["health_percent"])
+    if not turn_ok:
+        print("FAIL: plugin-only trigger summary -> %s %s" % (summary, report.errors))
+    results.append(bool(turn_ok))
 
     passed = all(results)
     print("PASS: skill-conditions validator self-test (%d checks)" % len(results) if passed

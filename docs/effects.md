@@ -1,6 +1,6 @@
 # Effects: a composable, data-driven effect system (spec v1)
 
-Status: **specification + compiler + evaluator core**. `tools/effects_compile.py`
+Status: **specification + compiler + evaluator core; triggers executed by the `Triggers` plugin** (docs/triggers.md: `ResolveEvent` runs in the game for every `on` event, cast / attack / kill / turn / damaged / dodge / block / crit, with a live snapshot; a `delay` waits for that many turns of the holder through the plugin's turn hook). `tools/effects_compile.py`
 validates an `extender/effects.json` file and compiles it to ordinary Soulash 2
 ability, passive, milestone and conditions fragments. `src/effects.cpp` is the
 strict loader and the resolver for the parts the engine cannot express, tested
@@ -212,6 +212,7 @@ Exactly one key per node (as in conditions). Leaves:
 | `transform` | `entity` | `effects_keys.transform` |
 | `aura` | `ability` | `effects_keys.aura` |
 | `cast` | `spell` (spell or ability id), `chance`, `delay`, `when` | passive `trigger_ability_on_cast` row; `delay`/`when` as the combinators below |
+| `cast` with `scatter` / `count` | `scatter` 1..8: aim at a random tile within that many tiles (Chebyshev, never the centre) of the **storm centre**: the area the triggering `cast` event's ability was aimed at, else the event's other entity, else the holder. Delayed casts keep the centre fixed when they were scheduled. `count` 1..16: that many copies (each scattered on its own); all casts of one event still obey `MaxCastsPerEvent` | **evaluator only**, `Triggers` plugin (put it under a `delay`, `0` = at once); needs the queued-ability consumer hook. Example: Cinderstorm's Ionic Thunderstorm bolts |
 | `teleport` | `"target"` | **evaluator** (impossible natively) |
 | `grant_xp` | n | **evaluator** (impossible natively) |
 
@@ -223,7 +224,7 @@ Combinators:
 | `{"chance": p, "do": E}` | E with probability p | native (`third_value`) |
 | `{"repeat": n, "do": E}` (+ `"every": turns`) | E n times (optionally one per `every` turns) | native when `every` is absent (n trigger rows, unverified that identical rows all fire); evaluator with `every` |
 | `{"choose": [{"weight": w, "do": E}...]}` | exactly one child, weighted | **evaluator**; `"approximate": true` compiles to independent chances w/Σw (0..N fire, expected 1) |
-| `{"delay": turns, "do": E}` | E after `turns` turns | **evaluator** |
+| `{"delay": turns, "do": E}` | E after `turns` turns (0..1000). `0` = at once, but cast by the extender: use it to keep a cast in the extender's hands next to native parts (a plain `cast` there is left to the compiled passive, which a mod that relies on the `Triggers` plugin does not ship) | **evaluator** |
 | `{"when": Expr, "do": E, "on_unavailable"?}` | E only while the condition holds | native when Expr is fully hoistable (`weapon_class` with one name, `holder_tag`, `party`; see skill-conditions.md) and E is native; otherwise evaluator |
 
 Node ownership is the rule that makes the two backends composable without

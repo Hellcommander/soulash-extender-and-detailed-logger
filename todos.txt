@@ -121,6 +121,147 @@ running the bot")
 - Not done: no agent -> bot commands other than scripts and stop (no pause, no single-step, no state queries
   beyond status.json). Scripts cannot read editor fields (Tier C).
 
+SESSION 2026-11-06: TRIGGERS PLUGIN (owner: "implement true condition and trigger support into the extender now
+that it has been confirmed that it can survive updates")
+- Owner context given this session: the game only supports adding stackers (real or ability-based) as its trigger
+  mechanism, which is why the extender adds real support for multiple triggers and conditions; the in-game mod
+  editor can BOTCH abilities that have real (non-ability) stackers when a mod is loaded in it, so extender data must
+  stay in <mod>\extender\*.json which the editor never rewrites; whatever Lua the extender has built in must NOT
+  conflict with the official Lua support the game author plans for December (keep ext.* in SoulashExtender\Scripts,
+  never claim game-side script names; the trigger system is JSON data + a native plugin, no Lua).
+- RE (static, build 526b6ab4, docs/triggers.md + docs/game-notes.md): engine on-cast trigger routine 0x413E80
+  (effect 117 = trigger_ability_on_cast; passive enum == messages.json passive_effects ids), called from
+  UseAbility::update 0x73E690 at 0x73F80E when AbilityUser+0x258==0; on-attack routine 0x411670 (effect 100)
+  called from EntityAttack resolution 0x6CAD00 at 0x6CBEAD after every attack; cast primitive = Ability copy
+  (0x198 bytes, registry map::at 0x4249F0 on 0x8B4A0(), new 0x81E020) pushed on std::deque<Ability*> at
+  AbilityUser+0x230 (growmap 0x2BD350), consumed by "Queued Ability" 0x744050 at target AbilityUser+0x1A0;
+  component registry = vector<ECStorageBase*> at ctx+0x100 indexed by component_type id (hasComponent 0x678950
+  uses the same ids); layouts of Health/Stamina/Tags/Equipment/Skills/Weapon/Item from their serialisers.
+- Plugin plugins/triggers -> Triggers.dll + Triggers.ini (Enabled=1, Mode=log default). Pure, unit-tested parts in
+  plugins/common: trigger_layout.hpp (pattern anchors from the engine's log strings), game_state.hpp (snapshot from
+  component memory, RTTI-verified), ability_queue.hpp (deque push, tested against std::deque), trigger_rules.hpp
+  (rule evaluation, fail closed). Backed predicates: health/stamina/target_health percent, holder/target tags,
+  weapon_class, shield, equipped (slot/item_type; item id -> unknown), skill_level. src/conditions.cpp: equipped
+  `item`/`item_tag` with an unknown item id now evaluate to unknown. Tests: tests/trigger_tests.inc (all pass).
+- Built, deployed and pinned (Triggers=71c1587a...). NOT RUN IN THE GAME yet. First run = Mode=log (docs/triggers.md
+  section 6): check "game code located (RVAs): on-cast trigger 0x413E80, on-attack trigger 0x411670 ...",
+  "state source ... all ok; queueing possible", the cast/attack event lines and their state values; then Mode=active.
+- 2026-11-07 (owner: "continue adding the features..."): events kill / turn / damaged / dodge / block / crit and
+  predicates stacker / party / companions / time_of_day / season added, plus delayed casts (effects.json `delay`
+  waits for turn ticks of the holder; pending list in the plugin, max 256, not saved). RE (static, 526b6ab4, in
+  docs/triggers.md 3.1 + game-notes): kill routine 0x6D5E70 from OnDeath::update ("killing an ally"; fires on the
+  effect-101 call only), turn tick 0x5AFAD0 from ProgressEffects::update (RTTI slot 1; one call per entity with
+  Effects per game turn), parry XP 0x4BA1E0 ("core_2_Parry", attack miss path) = dodge, post-damage call 0x4B9FB0
+  (ctx, attacker, target, damage) = damaged, attack end 0x6CED40 (critical flag; attack struct +0 attacker, +0x90
+  target) = crit, deflection check 0x64B110 (EntityAttack::update, "EntityAttack: Attack performed.") = block,
+  game clock 0x205F0 (+0x20 day part, +0x28 year part, +0x18 time, 1440 turns/day). Effects component holds the
+  stacks (+0x38 map<string,int>, +0x48 expiry map<string,float>); Party component (type 50, 0x10) marks companions
+  (player has none). Each hook is optional and verified by its own byte patterns; a missing one only disables that
+  event. INI: LogTurnEvents=0 (turn ticks are hundreds per turn). validate_conditions.py accepts the new `on`
+  events and emits nothing for them. All unit tests pass; built, deployed, pinned; STILL NOT RUN IN THE GAME.
+  Still unbacked: inventory_count, biome, in_settlement, in_combat; equipped.item. The year-part clock field is
+  inferred (check the "game clock:" log line on the first run).
+- 2026-11-07 (later): equipped.item / item_tag and inventory_count backed. Name component (type 44, 0xF0) +8 = data
+  id string (core_2 entity 803 = Wheat Bread; mods use string ids), +0x28 display name; Equipment +0x70/+0x78 =
+  vector<int> of backpack item entities (AStashItems walks it); Stackable (type 64, 0x10) +8 = count. Items'
+  tags from their Tags component. Still unbacked: biome / in_settlement (need the current world tile; region.sav
+  is x|y|z|regionId, biome sits in world.sav tile records) and in_combat (no runtime flag found).
+- Superseded by the bullet above (kept for history): turn/kill/damaged/dodge/block/crit events (candidates listed in docs/triggers.md 3.1/7), predicates
+  party/companions/stacker/inventory_count/time_of_day/season/biome/in_combat/in_settlement, delayed casts,
+  conditions that gate passives/abilities (no evaluation point hooked), entity -> data id for equipped.item.
+
+SESSION 2026-11-07: VARIANTS PLUGIN (owner: "a feature for mods that has one version of skill for default game and
+another version of a skill with the extender (deeper skill options)")
+- plugins/variants -> Variants.dll + Variants.ini (Enabled=1, Mode=log default); docs/variants.md. A mod puts the
+  extender version of any data file at the same relative path below <mod>\extender\variants\ (whole-file override),
+  plus extender-only files/folders (additions, injected into folder listings). mod.json and extender\ are refused.
+- RE (static, 526b6ab4): mod JSON is read via the DYNAMIC UCRT (_wfsopen/_fsopen; reader 0x4E93B0), folders via the
+  static STL filesystem -> KERNEL32 CreateFile2/FindFirstFileExW/FindNextFileW/FindClose/GetFileAttributesExW/
+  MoveFileExW/CopyFile2/CreateDirectoryW (0x823DD0-0x824FF8); ability loader 0x4ED7E0 lists {}/abilities. The mod
+  editor's ability save 0x5473D0 reads the ability REGISTRY (0x8B4A0 + map::at 0x4249F0) and writes
+  data/mods/{}/abilities/{}.json -> with variants loaded it would write extender data over plain-game files.
+- Hooks = the game exe's import slots (found by name, any DLL), pass-through. Active mode: reads of mapped paths ->
+  variant; every write/delete/rename/mkdir inside a mod that has variants (except mod.json and extender\) ->
+  <mod>\extender\editor_saves\<same path>. Pure logic in plugins/common/variant_index.hpp, tests/variant_tests.inc.
+- Verified: unit tests + full test.ps1 pass; an end-to-end run in a stand-in game exe (same imports, /MD) passed
+  every read/listing/write check in both modes (scratch only, not in the repo). NOT RUN IN THE GAME; not deployed
+  yet (the run that built it skipped the game deploy because another session had uncommitted Triggers changes).
+- Open: whole-file only (no JSON merge patch); editor_saves never cleaned; images/fonts go through SDL (no variants).
+
+SESSION 2026-11-07: REAL ITEM THROWS + RUNIC MAGIC VARIANTS (owner: "when you use the extender they trigger on real
+throws not item abilities that just try to copy the effect"; "I can test it, bot just wastes credits" -> NO TestBot)
+- Triggers.dll: new rule file <mod>\extender\throws.json {throws: [{id, item, cast (1-8), chance, consume}]}
+  (plugins/common/throw_rules.hpp). Hooks Throw::update (RTTI Throw slot 1, player-only, returns 1 when it threw):
+  pre-call reads the player's front action (Actor = registry 3, type 0x28, item +0x4C, landing = last path point
+  +0x88/+0x90), post-call confirms the item's Position2D (registry 53) is the landing tile. Casts = queued casts
+  aimed at the tile by also hooking the queued-ability consumer ("Queued Ability", 0x744050): before it pops one of
+  ours, AbilityUser+0x188 (vector<{x,y,z}>, the consumer aims at its last point) is set to the tile. Use-up 2 s later
+  at the top of Throw::update: stack -1, else RemoveFromTile 0x6BB3D0 + DestroyEntity 0x7CBD50 (BaseAttack's ammo
+  delete). Located by 15 byte checks (plugins/common/throw_layout.hpp), tests/throw_tests.inc; the C++ locator was
+  also run against the real exe image offline (all addresses match). INI: Throws=1, ThrowConsumeDelayMs=2000.
+  Docs: docs/triggers.md section 8. Queued casts are "no triggers" (+0x258): multi-part spells list every part.
+- Runic Magic (game folder, extender\ only): make_throw_variants.py generates variants\entities\ for the 62 runes
+  whose Throw_* ability is aoe_tile (usable removed, description "Throw it: ...") + throws.json; README.md there.
+  Re-run it after editing rune items (whole-file variants go stale).
+- NOT RUN IN THE GAME. Owner tests: docs/triggers.md 8.3 (log mode first; then Triggers AND Variants Mode=active).
+  Open: is Throw::update called every frame (use-up runs there)? does the queued Throw_* honour range 7 from the
+  thrower? one item or the whole stack thrown? Is there a Throw command for every item (assumed: "Throw" string)?
+- Possible follow-up: deeper rune spells for the extender (multi-part `cast` lists, Entropy/Prophecy/Death/Blossom
+  from the side session's runic-magic-proposal-effects.json) once the basic throw is confirmed in game.
+
+SESSION 2026-11-07: CHAOS WEAVING EXTENDER LAYER (owner: "use the new extender alternative versions of abilities to
+have deeper complex magic that chaos weaving was intended to have"; "also use alternative version of entities")
+- Why: Chaos Weaving's programs need triggered casts to trigger again (Nova Line 2 -> Line 3 -> loop, Rupture Echo ->
+  Flare, Capacitor Loop, Refraction relays); queued casts are "no triggers" (+0x258), so natively only step 1 fires.
+- Game folder, <mod>\extender\ only, all generated by make_extender_variants.py (--check reports staleness):
+  effects.json (18 triggers: Salvo nova/rupture programs with stack-gated loop chances, Refraction afterimage, exact
+  choose tables for Mote Swarm / Rift Flux / Daemon Program, torn-rift and damaged-daemon branches by node health,
+  Capacitor Loop and Refraction relays as delay chains, Fate Thread turn sparks, damaged/crit/kill/low-health player
+  rules), variants\passives.json (drops the passive rows those rules replace; extender descriptions),
+  variants\abilities\ (Capacitor_Discharge, Chaos_Laser) and variants\entities\ (the six node entities).
+  Needs Triggers AND Variants Mode=active together (variants alone would drop rows nobody replaces).
+- Extender changes: effects `delay: 0` (= at once, extender-owned; plain casts on cast/attack events are left to
+  compiled passives, which the plugin never fires); delayed casts expire 10 turns past due by the game clock and are
+  dropped when the entity id now has another data id (temporary nodes die mid-chain); a false effects `when` counts
+  as blocked by condition (LogTurnEvents=1 no longer logs every creature); validators accept mod-defined tags
+  (checked against character.json with --mod). Tests: TestPendingCasts, delay-0 and gated-rule checks.
+- Verified offline only: a scratch harness ran the mod's effects.json through the plugin's own rule code
+  (trigger_rules::Evaluate) with simulated events; rates match the design. NOT RUN IN THE GAME. Open: do node
+  entities (empty behaviors) cast their own abilities at all (the node programs hang off their casts); do
+  temporary entities get turn ticks (Fate Thread rule); the stored form of mod tags (assumed: the id string).
+
+SESSION 2026-11-10: MAGICSCALING + ABILITYPASSIVES (owner: "magic scaling versions of knockback and bleed";
+"another dll plugin that lets abilities support the effect keys that only augments and passives currently support")
+- MagicScaling.dll (docs/magic-scaling.md): bleed_magic / knockback_magic, variant copies in baromancy, hydromancy,
+  sanguimancy. bleed_per_damage needs no key (int(damage * rate) + bleed bonus, no Strength; 0x33C140).
+- Finding: amplifier bonuses use the SAME effect parser as abilities (0x169F30), so they add no keys. The
+  "amplifier-only" keys in cosmic_magic (repeat_chance, slow x3, apply_chance, target_resistance) and sanguimancy
+  (critical_hit) are unknown to that parser: those 8 amplifier bonuses do nothing. Not fixed yet (owner's call).
+- AbilityPassives.dll (docs/ability-passives.md): <mod>\extender\ability_passives.json grants passives while an
+  ability is an active effect / has min_stacks live stacks. Detours the passive collector 0x2A6400 and appends via
+  the game's check 0x2A7CB0 / copy 0x2AB860 / append 0x2AA940. Locator verified on the real exe; unit tests pass;
+  built, deployed, pinned. NOT RUN IN THE GAME; no mod uses it yet. Active effect id at +0 confirmed (0x74280 =
+  HasActiveEffect(effects, id): walks +0x08/+0x10 by 0x1A0, compares the string at +0). Open: callers tolerating an
+  appended passive the entity never learned (in game).
+- EffectValues.dll (docs/effect-values.md, owner: "just the ones that would be useful in abilities and likely to be
+  added officially later like second_value and third_value"): <mod>\extender\ability_values.json gives abilities
+  secondary_value / third_value (amplifier bonus shape). Detours getters 0x412A20 / 0x412B10 (they read only socketed
+  amplifiers' maps +0x98 / +0xA8); amplifier value wins. Locator verified on the real exe; tests pass; deployed,
+  pinned. NOT RUN IN THE GAME; no mod uses it yet. Open: which of the parsed effects are really read via the
+  getters (traced: 0x57, 0x40, 0x41, 0x42, 0x66, 0x3F, 0x64; five register-id call sites incl. the tooltip).
+- ExtraEffects.dll (docs/extra-effects.md, owner approved the plan 2026-11-12): makes the 5 unknown keys in the
+  cosmic_magic / sanguimancy amplifiers work. Aliases via parser detours (0x425FC0 / 0x428740): critical_hit ->
+  critical_hit_chance, slow -> movement_speed (positive = slower), target_resistance (value type, secondary amount) ->
+  resistance_percent. repeat_chance / apply_chance "cast_ability_on_hit:<id>" roll on the dispatcher call from
+  UseAbility (0x33A3D0, return 0x73F75D), skipped for queued casts (+0x258); cast via the Triggers queue primitive.
+  Locator verified on the real exe; tests pass; deployed, pinned. NOT RUN IN THE GAME. Open: does slow need a
+  duration on the amplified abilities; is +0x258 really set while a queued cast dispatches.
+  2026-11-12: several stackers / triggers per ability (owner request): stacker_target "self" (own stacker to the
+  caster; engine's per-target application skipped via a detour on ApplyStacks 0x411C30 when called from the stacker
+  routine, return 0x352042), stackers [{stacker,count,target self|target,chance}], triggers / trigger_ability.
+  Locator verified on the real exe; tests pass; deployed. NOT RUN IN THE GAME. Makes Falling Star / Astral Step
+  stacker_target and Astral's trigger_ability (Shatterfrost Surge Trigger) work.
+
 STANDING RULES FROM THE OWNER (keep following them)
 - Read-only against the game files. Do NOT install or modify anything in the game folder without an
   explicit instruction. Do not launch the game unprompted.
@@ -139,6 +280,12 @@ STANDING RULES FROM THE OWNER (keep following them)
 - Do not patch game code blind. Anything touching game logic needs runtime verification first.
 - Owner's correction: conditions are for CONDITIONAL TRIGGERS (abilities fire only while a condition holds). They are
   NOT about logging and NOT about stacker counts (the stacker system is a separate native mechanism).
+- Owner (2026-11-06): the game's own trigger mechanism is stackers only (real or ability-based); the extender owns
+  multiple triggers + conditions. Keep extender data in <mod>\extender\*.json (the in-game editor can botch
+  abilities with real stackers when a mod is opened in it; it never touches extender\). The extender's built-in Lua
+  must not conflict with the game author's official Lua support planned for December: ext.* API, scripts only in
+  SoulashExtender\Scripts, no game-side names; the trigger system itself is JSON + native, no Lua.
+- New game-touching features ship with a log-only mode first (Triggers.ini Mode=log) and go live on the owner's flip.
 
 WHERE THE GAME IS
 - Current: D:\games\Steam\steamapps\common\Soulash 2   version 0.10.5.1 (2026-10-31)   exe sha256 60b72c10e3f120df...
@@ -178,6 +325,78 @@ WHAT EXISTS (all tested with synthetic fixtures)
 - Real plugins live in plugins/<name>/ and build to .build\plugins\ (never into the synthetic plugin-dir the tests use).
   Currently: AbilityBarProbe (log-only).
 - Packaging: scripts/package.ps1 -> BugSplat64.dll, INI template, notices (Lua MIT), SHA256SUMS. Installs nothing.
+
+SESSION 2026-12-05: GAME UPDATE 0.10.7 (exe 48b8f5cf), owner: "update the extender for recent soulash 2 update"
+- Proxy survived the update (vendor DLL unchanged 4016763c). Game NOT started on 0.10.7 yet.
+- New offline update check: `native-tests.exe --layouts <exe>` (tests/layout_oracle.inc) maps the exe without running
+  it and runs every plugin's anchor lookup + layout locator; scripts\CheckGameUpdate.cmd (owner: "add a batch file for
+  those") wraps it with the build hash and repair-install report. The anchor scanners moved from plugin_services.cpp
+  to src/image_anchors.hpp so the check and the proxy share one implementation.
+- 0.10.7 broke three locators, now fixed (synthetic tests for both builds): ExtraEffects + MagicScaling (dispatcher call
+  site, plugins/common/dispatch_site.hpp) and AbilityPassives (collector recompiled, Shape0107). Details and RVAs in
+  docs/game-notes.md. All nine plugins verify offline; rebuilt, deployed and re-pinned.
+- Installed proxy is still the 2026-11-09 build (works on 0.10.7; nothing in the core is build-specific). Updating it is
+  optional (repair-install.ps1 -UpdateProxy -Apply).
+- To check in game: compat-report.txt says 8 active / 0 need attention; ExtraEffects chance effects and AbilityPassives
+  grants still behave; the new passive on/off toggle vs AbilityPassives grants.
+
+SESSION 2026-12-05: DEAD MOD DATA + EVENT-TARGET AIM (owner: "improve on my soulash 2 mods adding new improvements to
+soulash 2 extender where needed")
+- tools/mod_lint.py (new, self-test in test.ps1): every mod vs core_2's vocabulary + the exe. DEAD = effect key / passive
+  effect name the game ignores, EXTENDER = only a plugin reads it, BADTYPE = damage type vanilla never uses, BADREF =
+  id that does not exist (case hints). `python -I tools/mod_lint.py "<game>\data\mods" arendeth_...`. Run it after
+  every game update and every mod edit. NOTE: pe_xrefs `has` with $(cat file) on Windows gets CRLF-tainted args.
+- Fixed in the game folder (mod JSON; acid/arcane/astral/baromancy/cosmic/hydromancy are git repos, uncommitted;
+  chaos_weaving is not a repo): apply_chance passives -> vanilla on_attack_cast (Catalytic Burst, Static Discharge,
+  Overwatch Relay; Corrosive Primer via new helper acid_magic_corrosive_primer_effect), Chemical Recycling stacker id
+  case, Aerodynamic Flow on_attack_stack, Gravitational Mastery move_speed, cosmic `electric` -> electricity, Astral
+  Sidestep move_to_side, Brine Skin thorns, Fog Bank -> Dense Fog (hydromancy_Fog_clone) with on_enter
+  arendeth_hydromancy_fog_bank_soak (Wet), Reality Fracture `nature` -> poison. CHANGELOGs updated. NOT RUN IN GAME.
+- Baromancy extender\effects.json (4 rules, Player + skill_level gates) + 3 helper abilities in extender\variants\abilities\Extender_*.json
+  replace the dead slow_on_hit / on_hit_knockback / on_dodge_apply_stack /
+  on_hit_apply_stack rows. Needs Triggers AND Variants Mode=active.
+- Triggers.dll: AimEventCasts=1 (default): immediate casts of attack/damaged/dodge/block/crit rules are aimed at the
+  event's other entity's tile when it is not the holder's AbilityUser+0x1A0 target (rules::AimAtEventTarget, unit
+  tested). The queued-ability consumer hook (InstallAim) is now installed for such rules too, not only for throws.
+  Built, deployed, pinned; layout oracle OK on 0.10.7. NOT RUN IN GAME. First check (Mode=log): "event casts: ...
+  aimed at the event's other entity" at start-up, then "would queue ... at tile x,y,z" on a dodge/attack.
+- Still DEAD, owner decisions: armor_percent (5 passives + Starfire Lance; no armor-percent effect exists), Fuming
+  Aura armor_break, Catalytic Wake (casts acid_magic_catalysis, which does not exist), Chemical Recycling
+  reduce_next_ritual_cost_percent, Gale Instinct cast_time_percent, Astral Perception Sense, Plasma Wake
+  burn_on_damage_type, Hydraulic Pressure damage_type_bonus 'water' (no water damage type), Planet Cracker
+  summon_target, Void death_cap_stacks cast_ability, Sanguimancy damage_negation 'bleed' (sanguimancy has 31
+  uncommitted owner edits: untouched).
+
+SESSION 2026-12-06: PASSIVE TOGGLES (0.10.7) + SKILLS SIZE REGRESSION
+- 0.10.7 lets the player turn passives off (Skills screen, right mouse / gamepad Y). The game keeps the turned-off ids in
+  Skills +0x78 (std::set<std::string>); its passive check 0x2B1D60 first calls 0x2B2630, which skips a passive found there
+  (and, for a non-player with a Party component, consults the player's set for party-wide passives: not mirrored).
+- REGRESSION FOUND: 0.10.7 grew the Skills component 0x88 -> 0x98 (ECStorage<Skills> remove 0x450ce0, ctor 0x80da0).
+  The Triggers plugin still used 0x88, so skill_level read the wrong memory for every entity but the first Skills
+  component: the vtable check failed and skill_level was unknown -> fail closed. Every rule gated on skill_level
+  (Chaos Weaving, Baromancy, Ionic Thunderstorm) was effectively off on 0.10.7. All other strides re-checked against
+  0.10.7 and unchanged. Fix: ResolveStorages picks 0x98 or 0x88 by StrideFits (every live component's vtable lines up)
+  and logs it: `Skills=ok(0x98, passive toggles readable)`.
+- New predicate `passive_enabled: "<passive id>"` (evaluator, validator, BackedPredicates, docs). Unknown without a
+  readable Skills component; on the 0x88 layout nothing can be off, so it is true. Event log adds passives_off=N.
+- Mods: Baromancy (4 rules), Chaos Weaving (10 rules, via make_extender_variants.py) and Hydromancy gate their passive
+  rules on passive_enabled. Hydromancy's Fluid Body rule had NO when (any creature hit rolled Deflect Pulse): now Player +
+  level 19 + passive; extender/variants/passives.json drops the interim on_attack_cast row.
+- FIRST IN-GAME CHECK: the state source line should say Skills=ok(0x98, ...); turn Turbulence Field off and attack:
+  the attack line shows passives_off=1 and the rule is blocked by condition.
+
+SESSION 2026-12-05 (later): SCATTER CASTS + SKILL CAPSTONES (owner: chain magic stops at 47; Cinderstorm 50 should be
+an Ionic Thunderstorm whose bolts have two stages, the strike and a ground blast radius)
+- effects.json `cast` gains `scatter` 1..8 and `count` 1..16 (src/effects.cpp, tools/effects_compile.py, docs/effects.md):
+  each copy is aimed at a random tile within `scatter` (Chebyshev, never the centre) of the storm centre = the area the
+  triggering cast's ability was aimed at (AbilityUser+0x188 point list, centroid; read at the on-cast trigger), else the
+  event's other entity, else the holder. Delayed scatter casts keep the centre from when they were scheduled
+  (PendingCast.centre). rules::ScatterOffset is unit tested. Triggers installs the consumer (aim) hook whenever it has
+  rules. NOT RUN IN GAME: first check the 'storm centre for entity N: tile x,y,z' line is inside the cast area.
+- Chain Magic: L48 Lattice of Chains (amp), L50 Thousand Chains (aoe_self r4; extender variant adds 3 Links via
+  ExtraEffects stackers) with its own radius-4 FX. Cinderstorm: L50 Ionic Thunderstorm (aoe_tile r4 rain; plain game
+  6 Ionic Strike entities; extender: 11 Ionic Bolt scatter casts over 5 turns, each a radius-1 ground blast + stun,
+  two-stage FX ionic_bolt -> ionic_blast). Files: extender\effects.json, extender\variants\abilities Ionic_*.json.
 
 OPEN WORK, PRIORITISED
 
@@ -242,11 +461,29 @@ OPEN WORK, PRIORITISED
    tools/runic_registry.json to generate effects.json from it.
 
 3. RUNTIME VERIFICATION (needs the owner to run the game; everything so far is static/synthetic)
+   - (2026-11-07) Triggers ran in the game in Mode=log, driven by TestBot through its inbox (saves: `test`,
+     Dawson Grass; loading it rewrites the save's world files, so that save is no longer the Oct 24 state).
+     All eight hooks installed; cast/attack/kill/turn/damaged/dodge events, delayed casts, stacks, party, clock
+     and inventory verified live; crit and block not yet seen; Mode=active untried. Findings in
+     docs/triggers.md section 7. The game crash of the first run is the engine's own fmt::format_error in its
+     reverse-heal message (docs/game-notes.md), not the extender.
+   - The extender CORE in the game folder (BugSplat64.dll, 2026-10-24) is older than the repo: its conditions
+     loader still rejects the new `on` events (kill/turn/damaged/...) with "trigger 'on' must be {cast} or
+     {attack: true}". The Triggers plugin loads the rule files itself, so rules work, but the core's log line is
+     misleading until the owner copies .build\BugSplat64.dll over (owner action; the build only deploys plugins).
    - Install the packaged proxy in a COPY or with rollback ready; confirm the BugSplat ctor trigger and plugin loading.
    - Verify anchors (RTTI MainMenuScreen, DrawActionBar, "Loading mods:" string) at runtime.
    - Verify the first game-hook candidate: a "data about to load" message at the mod-loading entry
      (0x4DDB70 in 924e1ef3; was 0x4D9760 in d10cec5f), keyed by exe SHA-256.
-   - Re-check the recorded null-write crash (older build 7cec802f RVA 0x6E7E52) against the current build.
+   - (done 2026-11-09) The recorded null-write crash is the game's terminate funnel (0x6F3A10 on 526b6ab4): every
+     uncaught C++ exception ends there. The core crash record now names the thread's last C++ throw
+     (last_cpp_exception_same_thread) and unwinds 32 frames. The 2026-11-07 crash = std::map::at out_of_range in the
+     stack-damage walk 0x4B6AB0 (effect types 13/73 without a map entry; docs/game-notes.md). NEEDS the owner to
+     install the new proxy (repair-install.ps1 -UpdateProxy -Apply); the installed one is still a2ebdff3.
+     (2026-11-10) Effects 13/73 = resistance / resistance_percent; the map holds the resisted damage type, which
+     vanilla always gives via effects.damage_type. Seven arendeth abilities lacked it and were fixed (game-notes.md).
+     Not confirmed in game that this was the 11-07 crash. Open: add the rule to s2_quality.py / audit-mods
+     (SkillCreator, owner's call); optional guard plugin that skips the bad effect instead of crashing.
 
 4. HARDENING / HOUSEKEEPING
    - (done 2026-11-04) untrack tools/__pycache__; __pycache__ in .gitignore.

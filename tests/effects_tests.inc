@@ -55,7 +55,8 @@ int RunEffectsTests(const wchar_t* examplePath)
     Check(rejects(spell("[{\"explode\":1}]"), "exactly one effect key"), "unknown leaf");
     Check(rejects(spell("[{\"chance\":1.5,\"do\":{\"heal\":{\"amount\":1}}}]"), "chance must be"), "chance range");
     Check(rejects(spell("[{\"chance\":0.5}]"), "needs 'do'"), "chance without do");
-    Check(rejects(spell("[{\"delay\":0,\"do\":{\"heal\":{\"amount\":1}}}]"), "delay must be"), "delay range");
+    Check(rejects(spell("[{\"delay\":-1,\"do\":{\"heal\":{\"amount\":1}}}]"), "delay must be"), "delay range");
+    Check(rejects(spell("[{\"delay\":1001,\"do\":{\"heal\":{\"amount\":1}}}]"), "delay must be"), "delay range (upper)");
     Check(rejects(spell("[{\"repeat\":2,\"do\":{\"heal\":{\"amount\":1}},\"percent\":5}]"), "unknown key 'percent'"),
         "unknown key next to a combinator");
     Check(rejects(spell("[{\"choose\":[{\"weight\":0,\"do\":{\"heal\":{\"amount\":1}}}]}]"), "weight must be"), "weight range");
@@ -229,6 +230,25 @@ int RunEffectsTests(const wchar_t* examplePath)
             const auto delayed = castsOf(ResolveEvent(set, set.Triggers()[3], Snapshot{}, std::ref(rng), everything));
             Check(delayed == std::vector<std::pair<std::string, int>>{{"R", 3}},
                 "an evaluator-owned part of a native cast trigger is resolved");
+        }
+    }
+    {
+        // delay 0: at once, but owned by the extender (a plain cast next to it
+        // stays native and is left to the compiled passive).
+        EffectSet set;
+        if (load("{\"spec\":1,\"mod\":\"m\",\"triggers\":["
+                 "{\"id\":\"t1\",\"on\":{\"cast\":\"m_P\"},\"do\":{\"all\":["
+                 "{\"cast\":{\"spell\":\"N\"}},{\"delay\":0,\"do\":{\"cast\":{\"spell\":\"A\"}}},"
+                 "{\"delay\":1,\"do\":{\"cast\":{\"spell\":\"B\"}}}]}}]}", set))
+        {
+            Sequence rng{{0.1}};
+            const auto casts = castsOf(ResolveEvent(set, set.Triggers()[0], Snapshot{}, std::ref(rng), everything));
+            Check(casts == std::vector<std::pair<std::string, int>>{{"A", 0}, {"B", 1}},
+                "delay 0 casts at once through the extender; the plain native cast is not duplicated");
+        }
+        else
+        {
+            Check(false, "delay 0 loads");
         }
     }
 

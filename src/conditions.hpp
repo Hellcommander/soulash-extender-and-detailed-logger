@@ -46,6 +46,7 @@ namespace soulash::conditions
         Optional<std::map<std::string, double>> stackers;     // id -> stacks (absent id = 0)
         Optional<std::map<std::string, double>> inventory;    // item id -> count (absent = 0)
         Optional<std::map<std::string, double>> skills;       // skill id -> level (absent = 0)
+        Optional<std::set<std::string>> disabledPassives;     // passive ids the holder turned off
         Optional<std::map<std::string, EquippedItem>> equipped;  // slot id -> item (absent = empty)
         Optional<std::string> dayPart;
         Optional<std::string> season;
@@ -92,7 +93,7 @@ namespace soulash::conditions
     struct Trigger
     {
         std::string id;
-        std::string onKind;       // "cast" or "attack"
+        std::string onKind;       // cast, attack, kill, turn, damaged, dodge, block, crit
         std::string onAbility;    // for "cast"
         std::string castAbility;
         double chance = 1.0;

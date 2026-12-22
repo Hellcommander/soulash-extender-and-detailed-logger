@@ -161,18 +161,20 @@ skill-conditions evaluator are the next steps.
 ## Skill-conditions files
 
 A mod may ship `extender\conditions.json` (format: [docs/skill-conditions.md](docs/skill-conditions.md)):
-**conditional triggers** (an ability fires on a cast or an attack only while a condition holds)
+**conditional triggers** (an ability fires on a cast, an attack, a kill, a turn, being
+damaged, a dodge, a block or a critical hit only while a condition holds)
 and conditions that gate a passive or ability.
 With `[Conditions] Enabled=1` in the INI (optional `Directory=`, default
 `<game folder>\data\mods`; or `SOULASH2_MODS_DIRECTORY`), the extender looks in
 every mod folder at start-up, loads each file with the strict loader, and logs
 `conditions <mod>: N condition(s) loaded`, or `conditions <mod> rejected: <reason>`,
 plus a total. A rejected file never affects other mods. This gives mod authors
-feedback from the real environment. **Nothing evaluates the conditions in the
-game yet**: that needs a source of game state (game hooks or the Lua layer),
-so for now the files are validated and counted only. Offline, the same checks
-and a per-condition native/evaluator report are available from
-`tools/validate_conditions.py`.
+feedback from the real environment. The `triggers` rules are **executed in the
+game by the `Triggers` plugin** (see "Plugins in this repository" and
+[docs/triggers.md](docs/triggers.md)); `conditions` that gate a passive or an
+ability are still only validated and counted (no evaluation point for passive
+application is hooked yet). Offline, the same checks and a per-condition
+native/evaluator report are available from `tools/validate_conditions.py`.
 
 ## Effects files (Dredmor-style spell effects, composable)
 
@@ -244,6 +246,90 @@ as described below (the build prints each SHA-256).
   If blocking cannot be installed the bot refuses to run. **Off by default**
   (`TestBot.ini`, `Enabled=0`); scripts are not deployed by the build. See
   [docs/test-bot.md](docs/test-bot.md).
+- `Triggers.dll` (`plugins/triggers`): **conditional triggers executed by the
+  extender**. It loads every mod's `extender\conditions.json` (`triggers`) and
+  `extender\effects.json` (`triggers`), detours the engine routines behind
+  eight events (ability cast, attack, kill, per-entity turn tick, damage taken,
+  dodge / parry, deflected attack, critical hit), builds a state snapshot of the
+  holder from the game's component registry (health, stamina, tags, equipment,
+  weapon class, shield, equipped item ids and tags, backpack contents, skills,
+  stacks, party, game clock, target) and queues
+  the abilities of the rules whose condition holds with the engine's own
+  queued-ability mechanism; delayed casts wait for the holder's turns. Every
+  game function and component is located and verified from the game's own code
+  and RTTI at load; nothing is keyed by a build hash, and a hook that is not
+  found only disables its event. Ships with `Triggers.ini` `Mode=log` (hooks
+  installed, everything logged, nothing queued); `Mode=active` queues. First
+  log-mode runs in the game on 2026-11-07: all eight hooks fire, crit and block
+  still unobserved, `Mode=active` untried. It also logs every first-chance C++
+  exception in the process with its type, `what()` and stack, which named the
+  game's own `fmt::format_error` behind a crash. A third rule file,
+  `extender\throws.json`, reacts to the player's **real item throw**: the
+  item's abilities are cast at the tile where it landed and the item is used up
+  (Arendeth's Runic Magic uses it for its throwing runes; not run in the game
+  yet). Arendeth's Chaos Weaving runs its spell programs (loops, weighted
+  tables, stack-gated branches, node entities with their own programs) as
+  `effects.json` rules. See [docs/triggers.md](docs/triggers.md).
+- `Variants.dll` (`plugins/variants`): **one version of a skill for the plain
+  game, a deeper one with the extender**. A mod keeps its plain-game files where
+  they are and puts the extender version of any file at the same relative path
+  below `<mod>\extender\variants\` (plus files and folders that exist only
+  there). With the plugin active the game loads those instead; without the
+  extender nothing changes. Pass-through hooks on the game's own import slots
+  for its file calls (`_wfsopen`/`_fsopen`, STL filesystem `CreateFile2`,
+  `FindFirstFileExW`, ...); no game code patched, no build hash. Because the
+  mod editor saves from what is loaded, every write into a mod with variants
+  goes to `<mod>\extender\editor_saves\` instead, so plain-game files are never
+  overwritten. Ships with `Variants.ini` `Mode=log` (logs what would change);
+  `Mode=active` loads the variants. Not yet run in the game. See
+  [docs/variants.md](docs/variants.md).
+- `MagicScaling.dll` (`plugins/magic_scaling`): **bleed and knockback that
+  scale with Magic Power**. An ability with `"bleed_magic": 1` or
+  `"knockback_magic": 1` in its `effects` (base file or extender variant) uses
+  the caster's Magic Power where the game uses Strength: in its bleed amount
+  and in its knockback collision damage. Detours the engine's ability bleed and
+  knockback routines and the Strength getter; the getter only changes its
+  answer for those routines' own call sites (return address checked). Located
+  per build from code patterns, nothing hooked while no ability opts in. Ships
+  with `MagicScaling.ini` `Mode=log` (logs Strength and the Magic Power that
+  would be used); `Mode=active` applies it. Not yet run in the game. See
+  [docs/magic-scaling.md](docs/magic-scaling.md).
+- `AbilityPassives.dll` (`plugins/ability_passives`): **abilities that grant
+  passives while they last**. `<mod>\extender\ability_passives.json` names, per
+  ability, passives from any `passives.json`; while the ability is one of an
+  entity's active effects (or it carries `min_stacks` live stacks of it), the
+  game treats those passives as learned, so buffs, debuffs and stackers can use
+  every passive effect (`on_attack_cast`, `critical_damage`,
+  `trigger_ability_on_cast`, ...). Detours the game's passive collector and adds
+  the passives with the game's own condition check and copy code; nothing is
+  written to the entity. Ships with `AbilityPassives.ini` `Mode=log`. Not yet
+  run in the game. See [docs/ability-passives.md](docs/ability-passives.md).
+- `EffectValues.dll` (`plugins/effect_values`): **`secondary_value` /
+  `third_value` for abilities**. The game reads an effect's two extra values
+  only from socketed amplifiers; `<mod>\extender\ability_values.json` gives an
+  ability its own (`consume_tick_damage` heal 0.25, `effect_per_stack` stun
+  0.04, `resistance` frost, ...), in the amplifier bonus shape and the game's
+  own encodings. Detours the two value getters; an amplifier's value still
+  wins. Ships with `EffectValues.ini` `Mode=log`. Not yet run in the game. See
+  [docs/effect-values.md](docs/effect-values.md).
+- `ExtraEffects.dll` (`plugins/extra_effects`): **effect keys the game does not
+  know, made to work**, in abilities, amplifiers and stackers.
+  `critical_hit`, `slow` and `target_resistance` are read as
+  `critical_hit_chance`, a positive (slower) `movement_speed` and `resistance_percent`
+  with its damage type (detours on the game's value and secondary value
+  parsers); `repeat_chance` and `apply_chance` (`"cast_ability_on_hit:<id>"`
+  plus a chance) roll on every real cast and cast through the engine's own
+  queued-ability primitive (detour on the effect dispatcher, UseAbility's call
+  only; queued casts never roll). Abilities can also carry several stackers and
+  triggers at once: `stacker_target: "self"`, `stackers` (each on the caster or
+  its target) and `triggers` / `trigger_ability`, applied through the engine's
+  apply-stacks primitive (`0x411C30`). Summons can scale with the summoner's
+  Magic Power (`summon_magic_stacker` + `summon_magic_ratio`: each summon gets
+  that many stacks of a buff stacker; detour on the summon creation routine
+  `0x4133A0`), and a trigger stacker fed by `turn_damage_to_stacks` can cast
+  once per N stacks (`casts_per_stacks` / `max_casts` in `ability_stackers.json`;
+  the damage routine's apply-stacks call, returning to `0x33E6B1`). Ships with `ExtraEffects.ini` `Mode=log`. Not
+  yet run in the game. See [docs/extra-effects.md](docs/extra-effects.md).
 
 Plugin INI templates (`plugins/<name>/<Name>.ini`) are deployed next to the
 DLLs; an existing INI keeps its values and only gains options the template has
@@ -273,6 +359,20 @@ denied from the hash check until it is mapped, so it cannot change in between.
 Refusals are logged as `load_failed` events and happen before any of the
 plugin's code runs. This is integrity pinning for files you already trust, not
 malware detection, and the INI itself must be protected from edits.
+
+Pinning is optional (`RequireHash` is off by default). To turn it on without
+computing hashes by hand, use the hash finder (packaged next to the proxy):
+
+- Double-click `PluginHashes.cmd` in the game folder. It lists every DLL in the
+  plugin folder with its SHA-256 and whether its pin is `new`, `ok` or
+  `CHANGED`, prints the `[PluginHashes]` lines, then asks whether to write them
+  into `SoulashExtender.ini` and whether to set `RequireHash=1`.
+- Or run `scripts\plugin-hashes.ps1` (report only), `-Write` (add/update the
+  pins), `-RequireHash` (pins plus `RequireHash=1`), `-GameDir "<folder>"`.
+
+Only the pins of the plugins found and the `RequireHash` line change; the
+previous file is kept as `SoulashExtender.ini.bak`. Run it again after adding
+or updating a plugin. A `[Chain]` target's `NextSha256` is printed, not written.
 
 ## Plugin authoring (interface v3, experimental)
 
@@ -406,14 +506,19 @@ bootstrap loads only the single DLL named by the manifest.
   paths in stack attribution.
   If the fault occurs on the loader worker while Windows is mapping the DLL or
   while the plugin initializer runs, the crash record includes the active
-  `module_operation_in_progress` path even before module registration. The
-  exception handler ignores
-  non-access-violation exceptions, reuses that
+  `module_operation_in_progress` path even before module registration. For an
+  MSVC C++ exception (`0xE06D7363`) the handler only notes, per thread and
+  without I/O, the thrown type, `what()` (for `std::exception`) and the throw
+  stack, then lets the exception continue. If that thread later hits an access
+  violation, the record carries the note as `last_cpp_exception_same_thread`.
+  This matters because the game's terminate handler turns every uncaught C++
+  exception into the same deliberate null write (docs/game-notes.md). The
+  handler ignores all other non-access-violation exceptions, reuses that
   cached metadata, and writes the access-violation code, address, operation,
   target address, exception flags/parameter count, process/thread IDs, captured
   x64 instruction/stack/frame pointers and general-purpose registers, plus
   best-effort module/RVA attribution for the exception and instruction addresses
-  from cached module ranges. It also attempts a bounded 12-frame x64 unwind
+  from cached module ranges. It also attempts a bounded 32-frame x64 unwind
   from the captured exception context using Windows unwind metadata; frames are
   labeled with module path and RVA, not function names. This is best-effort:
   optimized code, missing unwind metadata, stack corruption, or modules not
@@ -521,7 +626,10 @@ against filesystem reparse points or concurrent changes.
 `BugSplat64.dll` and removes the proxy.** Nothing in this project can survive
 that, because the extender is loaded by being that file. After any game update:
 
-1. Close the game.
+1. Close the game. With a build of this repository, double-click
+   `scripts\CheckGameUpdate.cmd`: it shows the new build, whether the proxy is
+   still installed, and one OK/FAIL line per plugin from an offline check of
+   the new executable (`native-tests.exe --layouts`). It changes nothing.
 2. Run `scripts\check-install.ps1 -GameDir "<Soulash 2 folder>"`. It reports
    `EXTENDER NOT INSTALLED` when the vendor file is back, a changed vendor DLL,
    a build that `docs/game-notes.md` does not know, and plugin or chain files

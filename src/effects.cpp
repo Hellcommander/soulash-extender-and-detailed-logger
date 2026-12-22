@@ -261,9 +261,11 @@ namespace soulash::effects
                     }
                     else if (head == "delay")
                     {
-                        if (!IsInteger(value) || value.number < 1 || value.number > 1000)
+                        // 0 = at once, but still cast by the extender: the
+                        // subtree stays evaluator-owned (no compiled passive).
+                        if (!IsInteger(value) || value.number < 0 || value.number > 1000)
                         {
-                            return Fail(where, "delay must be an integer 1..1000");
+                            return Fail(where, "delay must be an integer 0..1000");
                         }
                         out.kind = Node::Kind::Delay;
                         out.delay = static_cast<int>(value.number);
@@ -319,9 +321,11 @@ namespace soulash::effects
                         {
                             if (key == "weight")
                             {
-                                if (member.type != Json::Type::Number || member.number <= 0.0)
+                                // Bounded so the sum of options cannot overflow to infinity.
+                                if (member.type != Json::Type::Number || !(member.number > 0.0)
+                                    || member.number > 1e9)
                                 {
-                                    return Fail(optionWhere, "weight must be a positive number");
+                                    return Fail(optionWhere, "weight must be a positive number up to 1e9");
                                 }
                                 weight = member.number;
                             }
@@ -382,6 +386,20 @@ namespace soulash::effects
                             if (!IsInteger(member) || member.number < 1 || member.number > 1000)
                             {
                                 return Fail(where + ".cast", "delay must be an integer 1..1000");
+                            }
+                        }
+                        else if (key == "scatter")
+                        {
+                            if (!IsInteger(member) || member.number < 1 || member.number > 8)
+                            {
+                                return Fail(where + ".cast", "scatter must be an integer 1..8 (tiles)");
+                            }
+                        }
+                        else if (key == "count")
+                        {
+                            if (!IsInteger(member) || member.number < 1 || member.number > 16)
+                            {
+                                return Fail(where + ".cast", "count must be an integer 1..16");
                             }
                         }
                         else if (key != "when")
@@ -566,7 +584,14 @@ namespace soulash::effects
                     {
                         if (evaluator)
                         {
-                            out.casts.push_back({set.CastTarget(node.arguments.Find("spell")->text), delay});
+                            const auto* scatter = node.arguments.Find("scatter");
+                            const auto* count = node.arguments.Find("count");
+                            const int copies = count != nullptr ? static_cast<int>(count->number) : 1;
+                            for (int copy = 0; copy < copies; ++copy)
+                            {
+                                out.casts.push_back({set.CastTarget(node.arguments.Find("spell")->text), delay,
+                                    scatter != nullptr ? static_cast<int>(scatter->number) : 0});
+                            }
                         }
                     }
                     else if (kEvaluatorLeaves.count(node.leaf) != 0)
@@ -976,11 +1001,19 @@ namespace soulash::effects
             for (const Node& child : node->children) stack.push_back(&child);
         }
         if (!anyEvaluator) return out;
-        if (trigger.chance < 1.0 && !(rng() < trigger.chance)) return out;
+        if (trigger.chance < 1.0 && !(rng() < trigger.chance))
+        {
+            out.chanceFailed = true;
+            return out;
+        }
         if (trigger.hasWhen)
         {
             const Tri result = conditions::Evaluate(trigger.when, state);
-            if (result == Tri::False) return out;
+            if (result == Tri::False)
+            {
+                out.conditionFailed = true;
+                return out;
+            }
             if (result == Tri::Unknown && !trigger.activeWhenUnavailable)
             {
                 out.unresolved.push_back({"when", "condition is unknown (fail closed)"});

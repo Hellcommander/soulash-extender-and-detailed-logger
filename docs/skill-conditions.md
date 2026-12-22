@@ -1,6 +1,6 @@
 # Skill conditions: predicate vocabulary (spec v1)
 
-Status: **specification plus an evaluator core** (conditions and conditional triggers). `src/conditions.cpp` loads these files and evaluates them against a state snapshot (tested with synthetic snapshots), but nothing feeds it real game state yet and no game hook is involved. This document, `skill-conditions.schema.json`,
+Status: **specification, evaluator core and a native executor.** `src/conditions.cpp` loads these files and evaluates them against a state snapshot; since 2026-11-06 the `Triggers` plugin (`plugins/triggers`, docs/triggers.md) feeds it the live game state and runs the `triggers` rules inside the game at the engine's own cast / attack trigger points, so conditional triggers no longer need to be compiled into passives (do not merge `generated_passives.json` for `triggers` when the plugin is installed: both would fire). The plugin is built and unit-tested but has not run in the game yet. This document, `skill-conditions.schema.json`,
 `examples/runic-magic-conditions.json` and `tools/validate_conditions.py` define
 and check the data format so mods can be written now and an evaluator (a native
 plugin, or the author's planned Lua layer) can implement it later.
@@ -113,7 +113,7 @@ A **trigger rule** adds the missing condition:
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `id` | yes | `[a-z0-9_]{1,64}`, unique across conditions and triggers in the file. |
-| `on` | yes | Exactly one event: `{"cast": "<ability id>"}` (that ability was cast) or `{"attack": true}` (the holder attacked). |
+| `on` | yes | Exactly one event: `{"cast": "<ability id>"}` (that ability was cast), `{"attack": true}` (the holder attacked), or one of `{"kill": true}`, `{"turn": true}`, `{"damaged": true}`, `{"dodge": true}`, `{"block": true}`, `{"crit": true}`. The last six have no engine passive: they fire only with the extender's `Triggers` plugin (docs/triggers.md section 2 lists the holder and target of each), and `--emit` generates nothing for them. |
 | `cast` | yes | The ability to fire. |
 | `chance` | no | Above 0, at most 1; default 1. Rolled by the engine as it is today. |
 | `when` | yes | An expression (below). A trigger with no condition needs no extender. |
@@ -193,6 +193,7 @@ against the game's own lists in `core_2/messages.json`.
 | `in_combat` | boolean | the holder is in combat | none |
 | `in_settlement` | boolean | the holder is inside a settlement | none |
 | `companions` | `{min?, max?}` | the number of companions is within the range | none |
+| `passive_enabled` | passive id (string) | the holder has not turned that passive off on the Skills screen (right mouse button / gamepad Y, Soulash 2 0.10.7+). It does not ask whether the holder has the passive: pair it with the `skill_level` that unlocks it. Add it to every rule that stands in for a passive, so turning the passive off stops the rule too. | none |
 
 `equipped` takes one object with a `slot` (an `eq_slot` id such as
 `right_hand`, `amulet`, `ring1`) and exactly one of: `empty` (boolean), `item`

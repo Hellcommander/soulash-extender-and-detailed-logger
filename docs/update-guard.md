@@ -107,6 +107,16 @@ All keys are optional, and the defaults are the values shown.
 
 ## After a game update: checklist
 
+0. Before starting the game, double-click `scripts\CheckGameUpdate.cmd` (or pass
+   the game folder as its argument). It prints the new build, reports whether
+   the proxy is still installed (report only), and runs
+   `.build
+ative-tests.exe --layouts` on the new exe. That maps the exe
+   without running it, finds every anchor the plugins use, and runs each
+   plugin's layout check: one OK/FAIL line per plugin. A FAIL names the routine
+   whose code changed. It needs a build of this repository. Not covered:
+   TestBot's screen classes, the Variants import hooks, and live component
+   offsets.
 1. Close the game. Run `scripts\check-install.ps1 -GameDir "<Soulash 2 folder>"`.
 2. If it reports `EXTENDER NOT INSTALLED`, run `scripts\repair-install.ps1`.
    It prints what it would do. Run it again with `-Apply` to do it. It
