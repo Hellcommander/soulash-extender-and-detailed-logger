@@ -88,6 +88,20 @@ namespace
     constexpr std::uintptr_t SdlWheelYOffset = 0x14;        // Sint32 y (notches)
     constexpr std::uintptr_t SdlWheelDirectionOffset = 0x18;
     constexpr std::uintptr_t SdlWheelPreciseYOffset = 0x20; // float, SDL >= 2.0.18
+
+    constexpr LONG BoundWheelNotches(std::int32_t notches)
+    {
+        // Preserve the sign and odd/even count when bounding a large event.
+        if (notches > 64) return 64 - notches % 2;
+        if (notches < -64) return -64 - notches % 2;
+        return static_cast<LONG>(notches);
+    }
+
+    static_assert(BoundWheelNotches(65) == 63 && BoundWheelNotches(-65) == -63);
+    static_assert(BoundWheelNotches(66) == 64 && BoundWheelNotches(-66) == -64);
+    static_assert(BoundWheelNotches(1) == 1 && BoundWheelNotches(-1) == -1);
+    static_assert(BoundWheelNotches(INT32_MAX) == 63 && BoundWheelNotches(INT32_MIN) == -64);
+
     using SdlPollEventFn = int (*)(void* event);
     using SdlGetMouseStateFn = std::uint32_t (*)(int* x, int* y);
     using SdlGetMouseFocusFn = void* (*)();
@@ -233,9 +247,7 @@ namespace
         {
             return false;
         }
-        // SDL's y is a notch count; sum notches (clamped) so parity is right.
-        const LONG notches = wheelY > 64 ? 64 : (wheelY < -64 ? -64 : static_cast<LONG>(wheelY));
-        InterlockedAdd(&g_pendingSteps, notches);
+        InterlockedAdd(&g_pendingSteps, BoundWheelNotches(wheelY));
         return true;
     }
 
